@@ -18,7 +18,8 @@ $root = Split-Path $PSScriptRoot -Parent
 $req = '(?m)^' + [char]35 + 'Req' + 'uires.*$'
 $bad = 0
 Write-Host "PowerShell $($PSVersionTable.PSVersion) on $((Get-CimInstance Win32_OperatingSystem).Caption)"
-foreach ($f in Get-ChildItem $root -Recurse -Include *.ps1) {
+# tools\ci holds the CI test (simulated attacks) - it is not deployed, so not scanned
+foreach ($f in Get-ChildItem $root -Recurse -Include *.ps1 | Where-Object { $_.FullName -notmatch '\\tools\\ci\\' }) {
     $errs = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errs)
     if ($errs.Count) { $bad++; Write-Host ("PARSE  FAIL  {0}: {1} (line {2})" -f $f.Name, $errs[0].Message, $errs[0].Extent.StartLineNumber) -ForegroundColor Red; continue }

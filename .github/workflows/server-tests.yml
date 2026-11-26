@@ -1,0 +1,23 @@
+name: Windows Server tests
+
+on:
+  push:
+    branches: [server-tests]
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: End-to-end toolkit test (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          .\tools\ci\Invoke-ServerTests.ps1
