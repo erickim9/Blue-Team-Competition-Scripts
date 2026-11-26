@@ -1,0 +1,10 @@
+# Runtime output should never be committed (may contain hostnames, alerts, transcripts)
+BlueTeam/
+backups/
+alerts/
+central/
+transcripts/
+*.log
+*.jsonl
+*.wfw
+Sysmon*.exe

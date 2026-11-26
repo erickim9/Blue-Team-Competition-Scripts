@@ -1,0 +1,145 @@
+﻿{
+    "_comment":  "Command-line detection rules for BlueTeam-Monitor. Patterns are base64-encoded .NET regexes so that AV/AMSI does not flag the toolkit itself. Decode: [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(pattern_b64))",
+    "rules":  [
+                  {
+                      "name":  "Encoded PowerShell",
+                      "severity":  "High",
+                      "pattern_b64":  "KD9pKVxzLShlfGVjfGVufGVuY3xlbmNvfGVuY29kfGVuY29kZXxlbmNvZGVkfGVuY29kZWRjfGVuY29kZWRjb21tYW5kKVxzK1tBLVphLXowLTkrLz1dezIwLH0="
+                  },
+                  {
+                      "name":  "Download cradle",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKShpZXh8aW52b2tlLWV4cHJlc3Npb24pLnswLDQwfShkb3dubG9hZHN0cmluZ3xkb3dubG9hZGRhdGF8aXdyfGludm9rZS13ZWJyZXF1ZXN0fG5ldFwud2ViY2xpZW50KQ=="
+                  },
+                  {
+                      "name":  "Download via PowerShell",
+                      "severity":  "High",
+                      "pattern_b64":  "KD9pKShkb3dubG9hZHN0cmluZ3xkb3dubG9hZGZpbGV8bmV0XC53ZWJjbGllbnR8c3RhcnQtYml0c3RyYW5zZmVyfGludm9rZS13ZWJyZXF1ZXN0XHMrLiotb3V0ZmlsZSk="
+                  },
+                  {
+                      "name":  "certutil abuse",
+                      "severity":  "High",
+                      "pattern_b64":  "KD9pKWNlcnR1dGlsLiooLXVybGNhY2hlfC1kZWNvZGV8LWVuY29kZSk="
+                  },
+                  {
+                      "name":  "bitsadmin abuse",
+                      "severity":  "High",
+                      "pattern_b64":  "KD9pKWJpdHNhZG1pbi4qLyh0cmFuc2ZlcnxhZGRmaWxlfFNldE5vdGlmeUNtZExpbmUp"
+                  },
+                  {
+                      "name":  "mshta remote/script",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKW1zaHRhKFwuZXhlKT9ccysoaHR0cHxqYXZhc2NyaXB0fHZic2NyaXB0KQ=="
+                  },
+                  {
+                      "name":  "regsvr32 squiblydoo",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKXJlZ3N2cjMyLiovaTpccypodHRw"
+                  },
+                  {
+                      "name":  "rundll32 abuse / LSASS dump",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKXJ1bmRsbDMyLiooamF2YXNjcmlwdDp8Y29tc3Zjcy4qbWluaWR1bXB8dXJsXC5kbGwuKmh0dHAp"
+                  },
+                  {
+                      "name":  "LSASS dump",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKShwcm9jZHVtcHxuYW5vZHVtcHxzcWxkdW1wZXIpLipsc2Fzcw=="
+                  },
+                  {
+                      "name":  "Credential theft tool",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKShtaW1pa2F0enxzZWt1cmxzYXxrZXJiZXJvczo6fGxzYWR1bXA6OnxpbnZva2UtbWltaWthdHp8cnViZXVzfGtlcmJlcm9hc3R8c2FmZXR5a2F0eik="
+                  },
+                  {
+                      "name":  "Registry hive dump",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKXJlZyhcLmV4ZSk/XHMrc2F2ZVxzK2hrbG1cXChzYW18c3lzdGVtfHNlY3VyaXR5KQ=="
+                  },
+                  {
+                      "name":  "NTDS.dit extraction",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKW50ZHN1dGlsLiooaWZtfGNyZWF0ZSBmdWxsKXx2c3NhZG1pbi4qY3JlYXRlIHNoYWRvdw=="
+                  },
+                  {
+                      "name":  "Backup/shadow destruction",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKXZzc2FkbWluLipkZWxldGVccytzaGFkb3dzfHdiYWRtaW4uKmRlbGV0ZXxiY2RlZGl0LipyZWNvdmVyeWVuYWJsZWRccytubw=="
+                  },
+                  {
+                      "name":  "Event log clearing",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKXdldnR1dGlsKFwuZXhlKT9ccysoY2x8Y2xlYXItbG9nKXxjbGVhci1ldmVudGxvZ3xyZW1vdmUtZXZlbnRsb2c="
+                  },
+                  {
+                      "name":  "Audit policy tampering",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKWF1ZGl0cG9sLiooL2NsZWFyfC9yZW1vdmV8ZGlzYWJsZSk="
+                  },
+                  {
+                      "name":  "Defender tampering",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKXNldC1tcHByZWZlcmVuY2UuKihkaXNhYmxlfGV4Y2x1c2lvbil8YWRkLW1wcHJlZmVyZW5jZS4qZXhjbHVzaW9u"
+                  },
+                  {
+                      "name":  "Firewall disabled via netsh",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKW5ldHNoLiooYWR2ZmlyZXdhbGwuKihzdGF0ZVxzK29mZnxzZXQuKm9mZil8ZmlyZXdhbGwuKm9wbW9kZS4qZGlzYWJsZSk="
+                  },
+                  {
+                      "name":  "Firewall disabled via PowerShell",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKXNldC1uZXRmaXJld2FsbHByb2ZpbGUuKi1lbmFibGVkXHMrXCQ/ZmFsc2U="
+                  },
+                  {
+                      "name":  "User created via net",
+                      "severity":  "High",
+                      "pattern_b64":  "KD9pKW5ldDE/KFwuZXhlKT9ccyt1c2VyXHMrXFMrXHMrXFMrXHMrL2FkZA=="
+                  },
+                  {
+                      "name":  "Admin group add via net",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKW5ldDE/KFwuZXhlKT9ccysobG9jYWwpP2dyb3VwXHMrLiooYWRtaW58cmVtb3RlIGRlc2t0b3B8ZG9tYWluIGFkbWluc3xlbnRlcnByaXNlIGFkbWlucykuKlxzL2FkZA=="
+                  },
+                  {
+                      "name":  "schtasks /create",
+                      "severity":  "Medium",
+                      "pattern_b64":  "KD9pKXNjaHRhc2tzLiovY3JlYXRl"
+                  },
+                  {
+                      "name":  "sc create/config",
+                      "severity":  "Medium",
+                      "pattern_b64":  "KD9pKXNjKFwuZXhlKT9ccysoXFxcXFxTK1xzKyk/KGNyZWF0ZXxjb25maWcpXHM="
+                  },
+                  {
+                      "name":  "Remote execution",
+                      "severity":  "Medium",
+                      "pattern_b64":  "KD9pKShwc2V4ZWN8cGFleGVjfHdtaWNccysvbm9kZXxpbnZva2Utd21pbWV0aG9kfGludm9rZS1jb21tYW5kXHMrLWNvbXB1dGVybmFtZSk="
+                  },
+                  {
+                      "name":  "Recon",
+                      "severity":  "Low",
+                      "pattern_b64":  "KD9pKXdob2FtaVxzKy8ocHJpdnxhbGx8Z3JvdXBzKXxubHRlc3RccysvKGRjbGlzdHxkb21haW5fdHJ1c3RzKXxuZXRccytncm91cFxzKyJkb21haW4gYWRtaW5zIg=="
+                  },
+                  {
+                      "name":  "Netcat shell",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKShcXHwvKShuY3xuYzY0fG5jYXR8c29jYXQpKFwuZXhlKT9ccy4qKC1lfC1jKVxz"
+                  },
+                  {
+                      "name":  "PowerShell reverse shell",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKU5ldy1PYmplY3RccytTeXN0ZW1cLk5ldFwuU29ja2V0c1wuVENQQ2xpZW50"
+                  },
+                  {
+                      "name":  "Hidden PowerShell",
+                      "severity":  "Medium",
+                      "pattern_b64":  "KD9pKS0od3x3aW5kb3dzdHlsZSlccytoKGlkZGVuKT9cYi4qLShub3B8bm9wcm9maWxlKXwtKG5vcHxub3Byb2ZpbGUpLiotKHd8d2luZG93c3R5bGUpXHMraChpZGRlbik/XGI="
+                  },
+                  {
+                      "name":  "Accessibility backdoor",
+                      "severity":  "Critical",
+                      "pattern_b64":  "KD9pKShzdGlja3l8c2V0aGN8dXRpbG1hbikuKihjb3B5fHJlcGxhY2V8dGFrZW93bil8dGFrZW93bi4qKHNldGhjfHV0aWxtYW4p"
+                  }
+              ]
+}
