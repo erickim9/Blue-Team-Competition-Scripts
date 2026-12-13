@@ -1,4 +1,4 @@
-﻿{
+{
     "_comment":  "Command line rules for BlueTeam-Monitor. Regexes are base64 so Defender doesn't flag the scripts. To read one: [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(pattern_b64))",
     "rules":  [
                   {
@@ -29,7 +29,7 @@
                   {
                       "name":  "mshta remote/script",
                       "severity":  "Critical",
-                      "pattern_b64":  "KD9pKW1zaHRhKFwuZXhlKT9ccysoaHR0cHxqYXZhc2NyaXB0fHZic2NyaXB0KQ=="
+                      "pattern_b64":  "KD9pKW1zaHRhKFwuZXhlKT8iP1xzKyhodHRwfGphdmFzY3JpcHR8dmJzY3JpcHQp"
                   },
                   {
                       "name":  "regsvr32 squiblydoo",
@@ -54,7 +54,7 @@
                   {
                       "name":  "Registry hive dump",
                       "severity":  "Critical",
-                      "pattern_b64":  "KD9pKXJlZyhcLmV4ZSk/XHMrc2F2ZVxzK2hrbG1cXChzYW18c3lzdGVtfHNlY3VyaXR5KQ=="
+                      "pattern_b64":  "KD9pKXJlZyhcLmV4ZSk/Ij9ccytzYXZlXHMraGtsbVxcKHNhbXxzeXN0ZW18c2VjdXJpdHkp"
                   },
                   {
                       "name":  "NTDS.dit extraction",
@@ -69,7 +69,7 @@
                   {
                       "name":  "Event log clearing",
                       "severity":  "Critical",
-                      "pattern_b64":  "KD9pKXdldnR1dGlsKFwuZXhlKT9ccysoY2x8Y2xlYXItbG9nKXxjbGVhci1ldmVudGxvZ3xyZW1vdmUtZXZlbnRsb2c="
+                      "pattern_b64":  "KD9pKXdldnR1dGlsKFwuZXhlKT8iP1xzKyhjbHxjbGVhci1sb2cpfGNsZWFyLWV2ZW50bG9nfHJlbW92ZS1ldmVudGxvZw=="
                   },
                   {
                       "name":  "Audit policy tampering",
@@ -94,12 +94,12 @@
                   {
                       "name":  "User created via net",
                       "severity":  "High",
-                      "pattern_b64":  "KD9pKW5ldDE/KFwuZXhlKT9ccyt1c2VyXHMrXFMrXHMrXFMrXHMrL2FkZA=="
+                      "pattern_b64":  "KD9pKW5ldDE/KFwuZXhlKT8iP1xzK3VzZXJccytcUytccytcUytccysvYWRk"
                   },
                   {
                       "name":  "Admin group add via net",
                       "severity":  "Critical",
-                      "pattern_b64":  "KD9pKW5ldDE/KFwuZXhlKT9ccysobG9jYWwpP2dyb3VwXHMrLiooYWRtaW58cmVtb3RlIGRlc2t0b3B8ZG9tYWluIGFkbWluc3xlbnRlcnByaXNlIGFkbWlucykuKlxzL2FkZA=="
+                      "pattern_b64":  "KD9pKW5ldDE/KFwuZXhlKT8iP1xzKyhsb2NhbCk/Z3JvdXBccysuKihhZG1pbnxyZW1vdGUgZGVza3RvcHxkb21haW4gYWRtaW5zfGVudGVycHJpc2UgYWRtaW5zKS4qXHMvYWRk"
                   },
                   {
                       "name":  "schtasks /create",
@@ -109,7 +109,7 @@
                   {
                       "name":  "sc create/config",
                       "severity":  "Medium",
-                      "pattern_b64":  "KD9pKXNjKFwuZXhlKT9ccysoXFxcXFxTK1xzKyk/KGNyZWF0ZXxjb25maWcpXHM="
+                      "pattern_b64":  "KD9pKXNjKFwuZXhlKT8iP1xzKyhcXFxcXFMrXHMrKT8oY3JlYXRlfGNvbmZpZylccw=="
                   },
                   {
                       "name":  "Remote execution",
@@ -124,7 +124,7 @@
                   {
                       "name":  "Netcat shell",
                       "severity":  "Critical",
-                      "pattern_b64":  "KD9pKShcXHwvKShuY3xuYzY0fG5jYXR8c29jYXQpKFwuZXhlKT9ccy4qKC1lfC1jKVxz"
+                      "pattern_b64":  "KD9pKShcXHwvKShuY3xuYzY0fG5jYXR8c29jYXQpKFwuZXhlKT8iP1xzLiooLWV8LWMpXHM="
                   },
                   {
                       "name":  "PowerShell reverse shell",
@@ -143,3 +143,4 @@
                   }
               ]
 }
+

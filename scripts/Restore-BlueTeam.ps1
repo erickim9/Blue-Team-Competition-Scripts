@@ -96,7 +96,7 @@ foreach ($c in $changes) {
                 Write-BT "NetBIOS on adapter $($c.Index) -> $($c.OldValue)" -Level Ok
             }
             'FirewallRule'    { Remove-NetFirewallRule -Name $c.Name -ErrorAction SilentlyContinue; Write-BT "Firewall rule $($c.Name) removed" -Level Ok }
-            'FirewallProfile' { Set-NetFirewallProfile -Name $c.Name -Enabled ([bool]$c.OldEnabled); Write-BT "Firewall profile $($c.Name) Enabled -> $($c.OldEnabled)" -Level Ok }
+            'FirewallProfile' { Set-NetFirewallProfile -Name $c.Name -Enabled $(if ("$($c.OldEnabled)" -eq 'True') { 'True' } else { 'False' }); Write-BT "Firewall profile $($c.Name) Enabled -> $($c.OldEnabled)" -Level Ok }
             'FirewallLog' {
                 $lb = if ($c.LogBlocked -eq 'True') { 'True' } elseif ($c.LogBlocked -eq 'False') { 'False' } else { 'NotConfigured' }
                 $la = if ($c.LogAllowed -eq 'True') { 'True' } elseif ($c.LogAllowed -eq 'False') { 'False' } else { 'NotConfigured' }
@@ -109,7 +109,11 @@ foreach ($c in $changes) {
             'AsrRule'      { Remove-MpPreference -AttackSurfaceReductionRules_Ids $c.Id; Write-BT "ASR rule $($c.Id) removed" -Level Ok }
             'MpExclusion'  { $p = @{ $c.Type = $c.Value }; Add-MpPreference @p; Write-BT "Defender $($c.Type) '$($c.Value)' re-added" -Level Ok }
             'AuditPol'     { & auditpol /restore /file:"$($c.File)" | Out-Null; Write-BT "Audit policy restored from $($c.File)" -Level Ok }
-            'EventLog'     { & wevtutil sl "$($c.Name)" /ms:$($c.OldMaxSize) /e:$("$($c.OldEnabled)".ToLower()) /q:true | Out-Null; Write-BT "Log $($c.Name) -> $([int]($c.OldMaxSize/1MB)) MB enabled=$($c.OldEnabled)" -Level Ok }
+            'EventLog'     {
+                # only pass /e when we turned the log on - classic logs reject it
+                if ("$($c.OldEnabled)" -eq 'False') { & wevtutil sl "$($c.Name)" /e:false | Out-Null }
+                & wevtutil sl "$($c.Name)" "/ms:$($c.OldMaxSize)" | Out-Null
+                Write-BT "Log $($c.Name) -> $([int]($c.OldMaxSize/1MB)) MB enabled=$($c.OldEnabled)" -Level Ok }
             'EventLogCreate' { Write-BT "Keeping 'BlueTeam' event log (remove with: Remove-EventLog -LogName BlueTeam)" -Level Skip }
             'ChannelAccess' { & wevtutil sl "$($c.Name)" "/ca:$($c.Old)" | Out-Null; Write-BT "Channel access on $($c.Name) restored" -Level Ok }
             'WefSubscription' { & wecutil ds "$($c.Name)" | Out-Null; Write-BT "WEF subscription $($c.Name) deleted" -Level Ok }

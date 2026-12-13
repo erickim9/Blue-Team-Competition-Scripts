@@ -7,8 +7,6 @@
     $script:BTApply is $true.
 #>
 
-Set-StrictMode -Version 2.0
-
 if (-not $env:BLUETEAM_ROOT) { $env:BLUETEAM_ROOT = 'C:\BlueTeam' }
 $script:BTRoot      = $env:BLUETEAM_ROOT
 $script:BTApply     = $false
