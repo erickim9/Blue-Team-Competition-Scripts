@@ -1,15 +1,12 @@
 <#
-.SYNOPSIS
-    End-to-end test of the toolkit on a THROWAWAY Windows Server (GitHub Actions runner).
+    End-to-end test that runs on GitHub's throwaway Server 2022/2025 runners.
 
-.DESCRIPTION
-    DESTRUCTIVE: weakens the box on purpose (firewall off, WDigest on, sticky-keys IFEO),
-    runs audit / apply / logging / monitor, simulates red-team activity (malicious
-    scheduled task, new admin, backdoor service, Run key, log clearing, firewall off),
-    checks the alerts fire, then restores and checks the restore.
+    It breaks the box on purpose (firewall off, WDigest on, sticky keys IFEO), runs
+    audit/apply/logging/monitor, fakes some red team activity (sketchy scheduled task,
+    new admin, backdoor service, Run key, log clear, firewall off), checks the alerts
+    show up, then restores everything and checks that too.
 
-    NEVER run this on a real server.
-#>
+    Don't run this on a real server. It refuses to unless it's in GitHub Actions.
 $ErrorActionPreference = 'Continue'
 if ($env:GITHUB_ACTIONS -ne 'true' -and $env:BLUETEAM_ALLOW_DESTRUCTIVE_TESTS -ne '1') {
     throw 'Refusing to run outside GitHub Actions (set BLUETEAM_ALLOW_DESTRUCTIVE_TESTS=1 on a disposable VM to override).'
@@ -31,7 +28,7 @@ function Section([string]$t) { Write-Host "`n################ $t" -ForegroundCol
 function Get-Reg($p, $n) { try { (Get-ItemProperty -Path $p -Name $n -ErrorAction Stop).$n } catch { $null } }
 function Get-TcpPorts { @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -notin '127.0.0.1','::1' -and $_.LocalPort -lt 49152 } | Select-Object -ExpandProperty LocalPort -Unique | Sort-Object) }
 
-# Runs a toolkit script, echoes its output, returns it, and fails on toolkit errors ([x]) or PowerShell errors
+# runs a script, prints its output, and fails if it logged [x] errors or PowerShell errors
 function Invoke-Tool([string]$Label, [scriptblock]$Block) {
     Section $Label
     $out = @(& $Block *>&1)
@@ -50,12 +47,12 @@ $os = Get-CimInstance Win32_OperatingSystem
 Write-Host "::notice title=OS::$($os.Caption) build $($os.BuildNumber), PowerShell $($PSVersionTable.PSVersion)"
 Section "Host: $($os.Caption) build $($os.BuildNumber)"
 
-# ------------------------------------------------------------------ preflight
+# --- preflight
 Section 'Preflight'
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tools\Test-BlueTeamToolkit.ps1')
 Check 'Preflight (syntax + AMSI) passes' ($LASTEXITCODE -eq 0)
 
-# ------------------------------------------------------------------ make the box vulnerable
+# --- make the box vulnerable
 Section 'Weaken the box (simulate a competition image)'
 Set-NetFirewallProfile -All -Enabled False
 New-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest' -Force | Out-Null
@@ -65,7 +62,7 @@ Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File 
 Set-Service RemoteRegistry -StartupType Automatic; Start-Service RemoteRegistry -ErrorAction SilentlyContinue
 Start-Service Spooler -ErrorAction SilentlyContinue
 
-# a "scored service": plain TCP listener on 8088 in a separate process
+# fake scored service: TCP listener on 8088 in its own process
 $listener = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', '$l=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Any,8088);$l.Start();while($true){$c=$l.AcceptTcpClient();$c.Close()}'
 Start-Sleep 3
 
@@ -83,7 +80,7 @@ $before = [ordered]@{
 $before.GetEnumerator() | ForEach-Object { Write-Host ("  before {0,-12} = {1}" -f $_.Key, ($_.Value -join ',')) }
 Check 'Test listener on 8088 is up' ($before.Ports -contains 8088)
 
-# ------------------------------------------------------------------ hardening: audit
+# --- hardening: audit
 $null = Invoke-Tool 'Hardening AUDIT' { & "$S\Invoke-BlueTeamHardening.ps1" }
 Check 'Audit: WDigest untouched' ((Get-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest' 'UseLogonCredential') -eq 1)
 Check 'Audit: firewall untouched' (@(Get-NetFirewallProfile | Where-Object Enabled).Count -eq 0)
@@ -92,7 +89,7 @@ $auditDir = Get-ChildItem 'C:\BlueTeam\backups' -Directory | Where-Object Name -
 $auditChanges = @(Get-Content (Join-Path $auditDir.FullName 'changes.json') -Raw | ConvertFrom-Json | ForEach-Object { $_ })
 Check 'Audit: changes.json lists planned changes, none applied' ($auditChanges.Count -gt 5 -and -not ($auditChanges | Where-Object Applied)) "count=$($auditChanges.Count)"
 
-# ------------------------------------------------------------------ hardening: apply
+# --- hardening: apply
 Start-Sleep 1
 $null = Invoke-Tool 'Hardening APPLY' { & "$S\Invoke-BlueTeamHardening.ps1" -Apply }
 $smb = Get-SmbServerConfiguration
@@ -119,7 +116,7 @@ $c = New-Object Net.Sockets.TcpClient; try { $c.Connect('127.0.0.1', 8088); $ok 
 Check 'UPTIME: test service accepts connections' $ok
 if ($before.PsV2) { Check 'PowerShell 2.0 engine removed (2022)' (-not (Get-WindowsFeature PowerShell-V2).Installed) }
 
-# ------------------------------------------------------------------ logging
+# --- logging
 Start-Sleep 1
 $null = Invoke-Tool 'Logging APPLY (WEF collector)' { & "$S\Enable-BlueTeamLogging.ps1" -Apply -WefRole Collector }
 $ap = (& auditpol /get /subcategory:'{0CCE922B-69AE-11D9-BED3-505054503030}') -join ' '
@@ -141,7 +138,7 @@ Check 'NETWORK SERVICE in Event Log Readers' (((& net localgroup 'Event Log Read
 Check 'Security channel readable by NETWORK SERVICE' (((& wevtutil gl Security) -join ' ') -match 'S-1-5-20')
 Check 'WinRM running after forwarder setup' ((Get-Service WinRM).Status -eq 'Running')
 
-# ------------------------------------------------------------------ monitor
+# --- monitor
 $udpFile = 'C:\BlueTeam\ci-syslog.txt'
 $udpJob = Start-Job -ScriptBlock {
     param($f)
@@ -198,7 +195,7 @@ $deadline = (Get-Date).AddSeconds(240)
 do { Start-Sleep 5; $ti = Get-ScheduledTaskInfo -TaskName 'BlueTeam-Monitor'; $st = (Get-ScheduledTask -TaskName 'BlueTeam-Monitor').State } while ($st -eq 'Running' -and (Get-Date) -lt $deadline)
 Check 'Scheduled monitor run as SYSTEM succeeded' ($ti.LastTaskResult -eq 0) "LastTaskResult=$($ti.LastTaskResult) state=$st"
 
-# ------------------------------------------------------------------ collector
+# --- collector
 Section 'Collector'
 $colJob = Start-Job -ScriptBlock { param($p) & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p -Port 5515 -OpenFirewall -AllowedSources 127.0.0.1 } -ArgumentList "$S\BlueTeam-Collector.ps1"
 Start-Sleep 8
@@ -215,7 +212,7 @@ Check 'Collector stored alerts in all.jsonl' ($central -match 'CiTest')
 Check 'Collector wrote per-host log' (Test-Path 'C:\BlueTeam\central\TESTHOST.log')
 $null = Invoke-Tool 'Collector SUMMARY' { & "$S\BlueTeam-Collector.ps1" -Summary }
 
-# ------------------------------------------------------------------ restore
+# --- restore
 $null = Invoke-Tool 'Restore LIST' { & "$S\Restore-BlueTeam.ps1" -List }
 $sessions = Get-ChildItem 'C:\BlueTeam\backups' -Directory | Where-Object Name -match '-apply$' | Sort-Object Name -Descending
 foreach ($sess in $sessions) { $null = Invoke-Tool "Restore $($sess.Name)" { & "$S\Restore-BlueTeam.ps1" -BackupPath $sess.FullName } }
@@ -234,7 +231,7 @@ if ($before.PsV2) { Check 'Restore: PowerShell 2.0 feature back' ((Get-WindowsFe
 $null = Invoke-Tool 'Monitor UNINSTALL' { & "$S\BlueTeam-Monitor.ps1" -Uninstall }
 Check 'Monitor task removed' (-not (Get-ScheduledTask -TaskName 'BlueTeam-Monitor' -ErrorAction SilentlyContinue))
 
-# ------------------------------------------------------------------ result
+# --- result
 Stop-Job $udpJob -ErrorAction SilentlyContinue
 if (-not $listener.HasExited) { Stop-Process -Id $listener.Id -Force }
 $summary = "$($script:Pass) passed, $($script:Fails.Count) failed on $($os.Caption) build $($os.BuildNumber)"
