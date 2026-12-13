@@ -1,11 +1,10 @@
 #Requires -Version 5.1
 <#
-    BlueTeam.Common.ps1 - shared helpers for the BlueTeam toolkit.
-    Dot-source this file; do not run it directly.
+    Shared helpers - dot-source this, don't run it.
 
-    Every change made by the toolkit goes through a "tracked" helper so that it is
-    recorded in <backup dir>\changes.json and can be reverted with Restore-BlueTeam.ps1.
-    When $script:BTApply is $false (the default) helpers only REPORT what they would do.
+    Changes go through the Set-BT* / Invoke-BTAction helpers so they get written to
+    changes.json for Restore-BlueTeam.ps1. Nothing is actually changed unless
+    $script:BTApply is $true.
 #>
 
 Set-StrictMode -Version 2.0
@@ -31,9 +30,8 @@ function Initialize-BTDirectories {
         $p = Join-Path $script:BTRoot $d
         if (-not (Test-Path $p)) { New-Item -ItemType Directory -Path $p -Force | Out-Null }
     }
-    # Lock the root down to SYSTEM + Administrators (attackers with user rights should not
-    # be able to read state/alerts or tamper with them). Transcripts must stay writable by
-    # users, so that folder gets an extra write-only ACE. Done once (marker file).
+    # Only SYSTEM and admins get access. Transcripts need to stay writable by users,
+    # so that folder gets a write-only ACE. Only done once (marker file).
     $marker = Join-Path $script:BTRoot 'state\.acl-set'
     if (Test-Path $marker) { return }
     try {
@@ -95,7 +93,7 @@ function Stop-BTSession {
     if (-not $script:BTSession) { return }
     $changesFile  = Join-Path $script:BTSession 'changes.json'
     $findingsFile = Join-Path $script:BTSession 'findings.json'
-    # Always write arrays (PS 5.1 unwraps single-item arrays otherwise)
+    # -InputObject so PS 5.1 doesn't unwrap single-item arrays
     ConvertTo-Json -InputObject @($script:BTChanges) -Depth 6 | Set-Content -Path $changesFile -Encoding UTF8
     ConvertTo-Json -InputObject @($script:BTFindings) -Depth 6 | Set-Content -Path $findingsFile -Encoding UTF8
     $verb = if ($script:BTApply) { 'applied' } else { 'would be applied' }
@@ -132,7 +130,7 @@ function Add-BTChange {
     [void]$script:BTChanges.Add([pscustomobject]$Record)
 }
 
-# ---------------------------------------------------------------- registry
+# --- registry
 function Get-BTRegValue {
     param([string]$Path, [string]$Name)
     if (-not (Test-Path $Path)) { return $null }
@@ -188,7 +186,7 @@ function Remove-BTRegistryValue {
     Add-BTChange @{ Kind='RegistryRemove'; Path=$Path; Name=$Name; OldValue=$oldVal; OldType=$old.Type; Reason=$Reason }
 }
 
-# ---------------------------------------------------------------- services
+# --- services
 function Set-BTServiceDisabled {
     param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Reason)
     $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
@@ -205,7 +203,7 @@ function Set-BTServiceDisabled {
     Add-BTChange @{ Kind='Service'; Name=$Name; OldStartType=$oldStart; OldStatus=$oldStatus; NewStartType='Disabled'; Reason=$Reason }
 }
 
-# ---------------------------------------------------------------- generic action
+# --- generic action
 function Invoke-BTAction {
     <#
         Generic tracked action. -Action runs only in Apply mode. -Undo is a hashtable stored
@@ -225,7 +223,7 @@ function Invoke-BTAction {
     return $true
 }
 
-# ---------------------------------------------------------------- misc
+# --- misc
 function Get-BTListeningPorts {
     <# Non-loopback TCP listeners and UDP endpoints with owning process. #>
     $procs = @{}

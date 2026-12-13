@@ -2,27 +2,19 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Turns on the telemetry a blue team needs and (optionally) centralizes it with
-    Windows Event Forwarding (WEF).
+    Turns on the logging you want during a comp, plus optional event forwarding.
 
 .DESCRIPTION
-    Local logging (always):
-      * Advanced audit policy: logons, process creation (+ command line), scheduled tasks,
-        services, account/group changes, policy changes, firewall rule changes, log clearing.
-      * PowerShell script block, module and transcription logging.
-      * Task Scheduler operational log and other useful channels enabled.
-      * Bigger event logs so the red team cannot roll evidence out of them quickly.
-      * A dedicated "BlueTeam" event log used by BlueTeam-Monitor.ps1 for alerts.
-      * Optional Sysmon install (you supply Sysmon64.exe - nothing is downloaded).
+    - advanced audit policy (logons, 4688 with command line, scheduled tasks,
+      services, account/group changes, policy changes, firewall rule changes)
+    - PowerShell script block, module and transcription logging
+    - bigger event logs, Task Scheduler operational log turned on
+    - a "BlueTeam" event log for the monitor's alerts
+    - Sysmon, if you point -SysmonPath at a Sysmon64.exe you copied over
 
-    Centralized logging (choose one per host):
-      -WefRole Collector   : this server receives events from all forwarders (ForwardedEvents log)
-      -WefRole Forwarder   : this server pushes events to -CollectorFqdn
-    WEF over HTTP/5985 uses Kerberos, so it needs a DOMAIN. For workgroup networks use the
-    syslog alert path in BlueTeam-Monitor.ps1 / BlueTeam-Collector.ps1 instead.
-
-    Nothing here blocks traffic or stops services. Forwarder setup restarts WinRM once
-    (a couple of seconds).
+    -WefRole Collector / Forwarder sets up Windows Event Forwarding. That only works
+    on a domain (Kerberos); on a workgroup use the monitor's -SyslogServer instead.
+    Forwarder setup restarts WinRM once.
 
 .EXAMPLE
     .\Enable-BlueTeamLogging.ps1 -Apply
@@ -51,9 +43,7 @@ if ($WefRole -eq 'Forwarder' -and -not $CollectorFqdn) { throw '-WefRole Forward
 $session = Start-BTSession -Name 'logging' -Apply:$Apply
 $os = Get-BTOSInfo
 
-# =====================================================================================
-# 1. Advanced audit policy (GUIDs so it works on any OS language)
-# =====================================================================================
+# --- audit policy (GUIDs so non-English installs work too)
 Write-BT 'Advanced audit policy' -Level Head
 $auditBackup = Join-Path $session 'auditpol-before.csv'
 & auditpol /backup /file:$auditBackup | Out-Null
@@ -93,7 +83,7 @@ if ($os.IsDC) {
 $auditCmds = @()
 foreach ($g in $audit.Keys) {
     $d = $audit[$g]
-    # Additive only: we enable success/failure where listed, and never turn anything OFF.
+    # only turns things on, never off
     $auditCmds += ,@($g, $d[0], $d[1], $d[2])
     Write-BT ("SET     {0,-45} success={1,-5} failure={2}" -f $d[0], $d[1], $d[2]) -Level Change
 }
@@ -106,9 +96,7 @@ foreach ($g in $audit.Keys) {
 Set-BTRegistry 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' 'SCENoApplyLegacyAuditPolicy' 1 -Reason 'Force advanced (subcategory) audit policy to win over legacy'
 Set-BTRegistry 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' 'ProcessCreationIncludeCmdLine_Enabled' 1 -Reason 'Include command line in process creation events (4688)'
 
-# =====================================================================================
-# 2. PowerShell logging
-# =====================================================================================
+# --- PowerShell logging
 Write-BT 'PowerShell logging' -Level Head
 $ps = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell'
 Set-BTRegistry "$ps\ScriptBlockLogging" 'EnableScriptBlockLogging' 1 -Reason 'Script block logging (4104)'
@@ -118,9 +106,7 @@ Set-BTRegistry "$ps\Transcription" 'EnableTranscripting' 1 -Reason 'PowerShell t
 Set-BTRegistry "$ps\Transcription" 'EnableInvocationHeader' 1 -Reason 'Transcription invocation headers'
 Set-BTRegistry "$ps\Transcription" 'OutputDirectory' (Join-Path $script:BTRoot 'transcripts') -Type String -Reason 'Transcripts to C:\BlueTeam\transcripts'
 
-# =====================================================================================
-# 3. Event channels and sizes
-# =====================================================================================
+# --- log sizes / channels
 Write-BT 'Event log channels' -Level Head
 $channels = [ordered]@{
     'Security'                                                   = $SecurityLogMB
@@ -153,7 +139,7 @@ foreach ($name in $channels.Keys) {
         -Undo @{ Kind='EventLog'; Name=$name; OldMaxSize=$oldSize; OldEnabled=$oldEnabled })
 }
 
-# Dedicated alert log for BlueTeam-Monitor
+# alert log for the monitor
 if (-not [System.Diagnostics.EventLog]::SourceExists('BlueTeamMonitor')) {
     [void](Invoke-BTAction -Description "Create 'BlueTeam' event log (source BlueTeamMonitor) for alerts" -Action {
         New-EventLog -LogName 'BlueTeam' -Source 'BlueTeamMonitor' -ErrorAction Stop
@@ -161,9 +147,7 @@ if (-not [System.Diagnostics.EventLog]::SourceExists('BlueTeamMonitor')) {
     } -Undo @{ Kind='EventLogCreate'; Name='BlueTeam'; Source='BlueTeamMonitor' })
 } else { Write-BT 'OK      BlueTeam event log exists' -Level Ok }
 
-# =====================================================================================
-# 4. Sysmon (optional, local binary only)
-# =====================================================================================
+# --- Sysmon (optional)
 if ($SysmonPath) {
     Write-BT 'Sysmon' -Level Head
     if (-not (Test-Path $SysmonPath)) { Write-BT "Sysmon binary not found at $SysmonPath" -Level Error }
@@ -186,9 +170,7 @@ if ($SysmonPath) {
     Add-BTFinding 'Logging' 'Sysmon is not installed.' 'Low' 'Copy Sysmon64.exe to the server and re-run with -SysmonPath <path>.'
 }
 
-# =====================================================================================
-# 5. Windows Event Forwarding
-# =====================================================================================
+# --- WEF
 $subName = 'BlueTeam-Forwarded'
 $queryXml = @'
 <QueryList>
@@ -265,7 +247,7 @@ if ($WefRole -eq 'Forwarder') {
     $smKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\EventLog\EventForwarding\SubscriptionManager'
     Set-BTRegistry $smKey '1' "Server=http://$($CollectorFqdn):5985/wsman/SubscriptionManager/WEC,Refresh=60" -Type String -Reason "Forward events to $CollectorFqdn"
 
-    # NETWORK SERVICE (runs the forwarder) must be able to read the Security log
+    # the forwarder runs as NETWORK SERVICE and needs to read Security
     $elr = (New-Object Security.Principal.SecurityIdentifier('S-1-5-32-573')).Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
     $ns  = (New-Object Security.Principal.SecurityIdentifier('S-1-5-20')).Translate([Security.Principal.NTAccount]).Value
     $members = & net localgroup "$elr" 2>$null

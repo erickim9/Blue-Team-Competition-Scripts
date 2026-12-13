@@ -1,5 +1,5 @@
 ﻿{
-    "_comment":  "Command-line detection rules for BlueTeam-Monitor. Patterns are base64-encoded .NET regexes so that AV/AMSI does not flag the toolkit itself. Decode: [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(pattern_b64))",
+    "_comment":  "Command line rules for BlueTeam-Monitor. Regexes are base64 so Defender doesn't flag the scripts. To read one: [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(pattern_b64))",
     "rules":  [
                   {
                       "name":  "Encoded PowerShell",

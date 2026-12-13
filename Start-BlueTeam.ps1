@@ -2,24 +2,18 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    One-shot entry point: harden + enable logging + install the monitor.
+    Runs hardening, then logging, then installs the monitor.
 
 .DESCRIPTION
-    Runs, in order:
-      1. scripts\Invoke-BlueTeamHardening.ps1
-      2. scripts\Enable-BlueTeamLogging.ps1
-      3. scripts\BlueTeam-Monitor.ps1 -Install      (only with -Apply)
-
-    Without -Apply everything runs in AUDIT mode and nothing changes.
+    Without -Apply everything runs in audit mode and nothing changes (it runs a
+    one-off hunt instead of installing the monitor).
 
 .EXAMPLE
-    .\Start-BlueTeam.ps1                                        # audit everything first
+    .\Start-BlueTeam.ps1
 .EXAMPLE
-    .\Start-BlueTeam.ps1 -Apply -SyslogServer 10.0.0.50         # workgroup / any network
+    .\Start-BlueTeam.ps1 -Apply -SyslogServer 10.0.0.50
 .EXAMPLE
-    .\Start-BlueTeam.ps1 -Apply -WefRole Collector              # on the log server (domain)
-.EXAMPLE
-    .\Start-BlueTeam.ps1 -Apply -WefRole Forwarder -CollectorFqdn logs01.corp.local -SyslogServer 10.0.0.50
+    .\Start-BlueTeam.ps1 -Apply -WefRole Forwarder -CollectorFqdn logs01.corp.local
 #>
 [CmdletBinding()]
 param(

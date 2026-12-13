@@ -1,8 +1,6 @@
 <!--
-  BlueTeam Sysmon configuration (compact, competition-oriented).
-  Requires Sysmon 15.x (schema 4.90). Focus: persistence, credential access, remote
-  execution and network activity from suspicious binaries. Keep volume low enough that
-  a small team can actually read it.
+  Sysmon config for the BlueTeam scripts. Needs Sysmon 15 (schema 4.90).
+  Kept small on purpose so the log is actually readable during a comp.
 -->
 <Sysmon schemaversion="4.90">
   <HashAlgorithms>SHA256,IMPHASH</HashAlgorithms>

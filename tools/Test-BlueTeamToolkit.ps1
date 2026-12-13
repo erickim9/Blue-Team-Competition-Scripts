@@ -1,16 +1,15 @@
 <#
 .SYNOPSIS
-    Pre-flight check for the toolkit. Changes NOTHING and does not need admin.
+    Quick check before a comp. Changes nothing and doesn't need admin.
 
 .DESCRIPTION
-    * Parses every .ps1 for syntax errors (Windows PowerShell 5.1).
-    * Asks AMSI / Defender to scan every script WITHOUT running it, so you find out before
-      the competition whether the local AV signatures would block a script.
-      (Detection tools look a lot like attack tools to AV.)
-    * Checks that config\detections.json decodes.
+    Parses every script and has Defender/AMSI scan it without running it, so you find
+    out now if AV on that box is going to block something. Also makes sure the config
+    files load.
 
-    If a script is reported as BLOCKED, either add a Defender exclusion for the toolkit
-    folder on that server or tell us which file so the trigger can be split out.
+    If a script shows up as blocked, add a Defender exclusion for the toolkit folder
+    on that box.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\tools\Test-BlueTeamToolkit.ps1
 #>
@@ -24,7 +23,7 @@ foreach ($f in Get-ChildItem $root -Recurse -Include *.ps1) {
     if ($errs.Count) { $bad++; Write-Host ("PARSE  FAIL  {0}: {1} (line {2})" -f $f.Name, $errs[0].Message, $errs[0].Extent.StartLineNumber) -ForegroundColor Red; continue }
     $body = (Get-Content $f.FullName -Raw) -replace $req, ''
     try {
-        # Defining (not calling) a function forces an AMSI scan of the whole text.
+        # defining the function (not calling it) is enough to make AMSI scan it
         . ([scriptblock]::Create("function __bt_amsi_probe {`n$body`n}"))
         Write-Host ("OK           {0}" -f $f.Name) -ForegroundColor Green
     } catch {
