@@ -185,7 +185,10 @@ $pw = 'Ci!' + [guid]::NewGuid().ToString('N').Substring(0, 16) + 'aZ9'
 & net localgroup Administrators bt_evil /add | Out-Null
 New-Service -Name 'BTEvilSvc' -BinaryPathName 'C:\Users\Public\evil.exe' -StartupType Manual | Out-Null
 Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'EvilRun' -Value 'C:\Users\Public\evil.exe'
-& cmd.exe /c "echo certutil -urlcache -split -f http://127.0.0.1/x.exe C:\Users\Public\x.exe" | Out-Null
+# Defender blocks this command line outright on the hardened box, which is fine
+$certBlocked = $false
+try { & cmd.exe /c "echo certutil -urlcache -split -f http://127.0.0.1/x.exe C:\Users\Public\x.exe" | Out-Null }
+catch { $certBlocked = $true; Write-Host "::notice title=certutil simulation::Blocked by Defender ($($_.Exception.Message))" }
 & wevtutil cl 'Windows PowerShell'
 Set-NetFirewallProfile -Profile Public -Enabled False
 Start-Sleep 5
@@ -203,7 +206,9 @@ Check 'Detect: new local admin (snapshot)' (HasAlert 'NewAdmin' 'bt_evil')
 Check 'Detect: service installed (7045)' (HasAlert 'ServiceInstalled' 'BTEvilSvc')
 Check 'Detect: new service (snapshot)' (HasAlert 'NewService' 'BTEvilSvc')
 Check 'Detect: Run key autorun' (HasAlert 'NewAutorun' 'EvilRun')
-Check 'Detect: suspicious command line (4688)' (HasAlert 'SuspiciousProcess' 'certutil')
+Check 'Detect: suspicious command line (4688, net user /add)' (HasAlert 'SuspiciousProcess' 'net1?(\.exe)?"?\s+user|User created')
+Check 'Detect: suspicious command line (4688, wevtutil cl)' (HasAlert 'SuspiciousProcess' 'wevtutil|Event log clearing')
+if (-not $certBlocked) { Check 'Detect: suspicious command line (4688, certutil)' (HasAlert 'SuspiciousProcess' 'certutil') }
 Check 'Detect: event log cleared (104)' (HasAlert 'LogCleared' '.')
 Check 'Detect: firewall profile disabled' (HasAlert 'FirewallProfileChanged' 'Public')
 Check 'Alerts written to BlueTeam event log' (@(Get-WinEvent -LogName BlueTeam -MaxEvents 5 -ErrorAction SilentlyContinue).Count -gt 0)
