@@ -7,6 +7,7 @@
     show up, then restores everything and checks that too.
 
     Don't run this on a real server. It refuses to unless it's in GitHub Actions.
+#>
 $ErrorActionPreference = 'Continue'
 if ($env:GITHUB_ACTIONS -ne 'true' -and $env:BLUETEAM_ALLOW_DESTRUCTIVE_TESTS -ne '1') {
     throw 'Refusing to run outside GitHub Actions (set BLUETEAM_ALLOW_DESTRUCTIVE_TESTS=1 on a disposable VM to override).'
@@ -15,11 +16,13 @@ $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $env:BLUETEAM_ROOT = 'C:\BlueTeam'
 $S = Join-Path $repo 'scripts'
 $script:Pass = 0; $script:Fails = New-Object System.Collections.ArrayList
+$script:Results = New-Object System.Collections.ArrayList
 
 function Check([string]$Name, [bool]$Cond, [string]$Detail = '') {
-    if ($Cond) { $script:Pass++; Write-Host "PASS  $Name" -ForegroundColor Green }
+    if ($Cond) { $script:Pass++; [void]$script:Results.Add("PASS $Name"); Write-Host "PASS  $Name" -ForegroundColor Green }
     else {
         [void]$script:Fails.Add("$Name $Detail")
+        [void]$script:Results.Add("FAIL $Name :: $Detail")
         Write-Host "FAIL  $Name  $Detail" -ForegroundColor Red
         Write-Host ("::error title={0}::{1}" -f ($Name -replace '[:,]', ' '), ($Detail -replace '[\r\n]+', ' | '))
     }
@@ -46,6 +49,9 @@ function Invoke-Tool([string]$Label, [scriptblock]$Block) {
 $os = Get-CimInstance Win32_OperatingSystem
 Write-Host "::notice title=OS::$($os.Caption) build $($os.BuildNumber), PowerShell $($PSVersionTable.PSVersion)"
 Section "Host: $($os.Caption) build $($os.BuildNumber)"
+$inDomain = [bool](Get-CimInstance Win32_ComputerSystem).PartOfDomain
+$listener = $null; $udpJob = $null
+try {
 
 # --- preflight
 Section 'Preflight'
@@ -118,7 +124,7 @@ if ($before.PsV2) { Check 'PowerShell 2.0 engine removed (2022)' (-not (Get-Wind
 
 # --- logging
 Start-Sleep 1
-$null = Invoke-Tool 'Logging APPLY (WEF collector)' { & "$S\Enable-BlueTeamLogging.ps1" -Apply -WefRole Collector }
+$logOut = Invoke-Tool 'Logging APPLY (WEF collector)' { & "$S\Enable-BlueTeamLogging.ps1" -Apply -WefRole Collector }
 $ap = (& auditpol /get /subcategory:'{0CCE922B-69AE-11D9-BED3-505054503030}') -join ' '
 Check 'Audit: process creation success' ($ap -match 'Success')
 $ap2 = (& auditpol /get /subcategory:'{0CCE9227-69AE-11D9-BED3-505054503030}') -join ' '
@@ -129,14 +135,31 @@ Check 'Transcription dir' ((Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\P
 Check 'TaskScheduler operational log enabled' ((Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational').IsEnabled)
 Check 'Security log >= 1 GB' ((Get-WinEvent -ListLog Security).MaximumSizeInBytes -ge 1GB)
 Check 'BlueTeam event log exists' ([bool](Get-WinEvent -ListLog BlueTeam -ErrorAction SilentlyContinue))
-& wecutil gs BlueTeam-Forwarded *> $null
-Check 'WEF subscription created' ($LASTEXITCODE -eq 0)
-Start-Sleep 1
-$null = Invoke-Tool 'Logging APPLY (WEF forwarder -> self)' { & "$S\Enable-BlueTeamLogging.ps1" -Apply -WefRole Forwarder -CollectorFqdn $env:COMPUTERNAME }
-Check 'Forwarder SubscriptionManager set' ([bool](Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\EventLog\EventForwarding\SubscriptionManager' '1'))
-Check 'NETWORK SERVICE in Event Log Readers' (((& net localgroup 'Event Log Readers') -join ' ') -match 'NETWORK SERVICE')
-Check 'Security channel readable by NETWORK SERVICE' (((& wevtutil gl Security) -join ' ') -match 'S-1-5-20')
-Check 'WinRM running after forwarder setup' ((Get-Service WinRM).Status -eq 'Running')
+if ($inDomain) {
+    & wecutil gs BlueTeam-Forwarded *> $null
+    Check 'WEF subscription created' ($LASTEXITCODE -eq 0)
+    Start-Sleep 1
+    $null = Invoke-Tool 'Logging APPLY (WEF forwarder -> self)' { & "$S\Enable-BlueTeamLogging.ps1" -Apply -WefRole Forwarder -CollectorFqdn $env:COMPUTERNAME }
+    Check 'Forwarder SubscriptionManager set' ([bool](Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\EventLog\EventForwarding\SubscriptionManager' '1'))
+    Check 'NETWORK SERVICE in Event Log Readers' (((& net localgroup 'Event Log Readers') -join ' ') -match 'NETWORK SERVICE')
+    Check 'Security channel readable by NETWORK SERVICE' (((& wevtutil gl Security) -join ' ') -match 'S-1-5-20')
+    Check 'WinRM running after forwarder setup' ((Get-Service WinRM).Status -eq 'Running')
+} else {
+    Check 'WEF skipped with a warning on a non-domain box' ((($logOut -join "`n") -match 'WEF needs a domain'))
+    & wecutil gs BlueTeam-Forwarded *> $null
+    Check 'No WEF subscription created on non-domain box' ($LASTEXITCODE -ne 0)
+
+    # Diagnostic only: confirm that the domain-only SDDL is what stops activation here.
+    Section 'WEF diagnostic'
+    & winrm quickconfig -quiet *> $null; & wecutil qc /q *> $null
+    foreach ($d in @(@{ N='BT-Diag-Domain'; S='O:NSG:BAD:P(A;;GA;;;DC)(A;;GA;;;DD)S:' }, @{ N='BT-Diag-Local'; S='O:NSG:BAD:P(A;;GA;;;BA)S:' })) {
+        $x = "<Subscription xmlns=`"http://schemas.microsoft.com/2006/03/windows/events/subscription`"><SubscriptionId>$($d.N)</SubscriptionId><SubscriptionType>SourceInitiated</SubscriptionType><Enabled>true</Enabled><Uri>http://schemas.microsoft.com/wbem/wsman/1/windows/EventLog</Uri><ConfigurationMode>Normal</ConfigurationMode><Query><![CDATA[<QueryList><Query Id=`"0`"><Select Path=`"System`">*</Select></Query></QueryList>]]></Query><ReadExistingEvents>false</ReadExistingEvents><TransportName>HTTP</TransportName><ContentFormat>RenderedText</ContentFormat><LogFile>ForwardedEvents</LogFile><AllowedSourceNonDomainComputers></AllowedSourceNonDomainComputers><AllowedSourceDomainComputers>$($d.S)</AllowedSourceDomainComputers></Subscription>"
+        $f = "C:\BlueTeam\$($d.N).xml"; Set-Content $f $x -Encoding UTF8
+        $o = (& wecutil cs $f 2>&1) -join ' '; $code = $LASTEXITCODE
+        Write-Host "::notice title=WEF diag $($d.N)::wecutil cs exit=$code $o"
+        & wecutil ds $d.N *> $null
+    }
+}
 
 # --- monitor
 $udpFile = 'C:\BlueTeam\ci-syslog.txt'
@@ -231,13 +254,23 @@ if ($before.PsV2) { Check 'Restore: PowerShell 2.0 feature back' ((Get-WindowsFe
 $null = Invoke-Tool 'Monitor UNINSTALL' { & "$S\BlueTeam-Monitor.ps1" -Uninstall }
 Check 'Monitor task removed' (-not (Get-ScheduledTask -TaskName 'BlueTeam-Monitor' -ErrorAction SilentlyContinue))
 
-# --- result
-Stop-Job $udpJob -ErrorAction SilentlyContinue
-if (-not $listener.HasExited) { Stop-Process -Id $listener.Id -Force }
-$summary = "$($script:Pass) passed, $($script:Fails.Count) failed on $($os.Caption) build $($os.BuildNumber)"
-Section $summary
-if ($env:GITHUB_STEP_SUMMARY) {
-    Add-Content $env:GITHUB_STEP_SUMMARY "### $summary"
-    foreach ($f in $script:Fails) { Add-Content $env:GITHUB_STEP_SUMMARY "- FAIL: $f" }
+} catch {
+    Check 'Test script finished without crashing' $false "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))"
+} finally {
+    # --- result (always runs, so a crash still shows up as a failure)
+    if ($udpJob) { Stop-Job $udpJob -ErrorAction SilentlyContinue }
+    if ($listener -and -not $listener.HasExited) { Stop-Process -Id $listener.Id -Force -ErrorAction SilentlyContinue }
+    $summary = "$($script:Pass) passed, $($script:Fails.Count) failed on $($os.Caption) build $($os.BuildNumber)"
+    Section $summary
+    if ($env:GITHUB_STEP_SUMMARY) {
+        Add-Content $env:GITHUB_STEP_SUMMARY "### $summary"
+        foreach ($f in $script:Fails) { Add-Content $env:GITHUB_STEP_SUMMARY "- FAIL: $f" }
+    }
+    # every check in one annotation, so results can be read without downloading logs
+    $all = ($script:Results -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+    Write-Host "::notice title=All results::$all"
+    $level = if ($script:Fails.Count) { 'error' } else { 'notice' }
+    Write-Host "::$level title=Summary::$summary"
 }
-if ($script:Fails.Count) { Write-Host "::error title=Summary::$summary"; exit 1 } else { Write-Host "::notice title=Summary::$summary"; exit 0 }
+# exit the process directly so the step fails no matter how the runner wraps the script
+[Environment]::Exit([int]($script:Fails.Count -gt 0))

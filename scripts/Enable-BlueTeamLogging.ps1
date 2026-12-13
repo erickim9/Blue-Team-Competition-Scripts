@@ -134,8 +134,10 @@ foreach ($name in $channels.Keys) {
     $oldSize = $log.MaximumSizeInBytes; $oldEnabled = $log.IsEnabled
     $newSize = [Math]::Max($oldSize, $wantBytes)
     $n = $name
+    # classic logs (Security, System...) are always on and wevtutil rejects /e for them
+    $eArg = if ($log.IsEnabled) { '' } else { ' /e:true' }
     [void](Invoke-BTAction -Description "Log '$name': enabled, $([int]($newSize/1MB)) MB (was $([int]($oldSize/1MB)) MB, enabled=$oldEnabled)" `
-        -Action ([scriptblock]::Create("& wevtutil sl `"$n`" /e:true /ms:$newSize /q:true | Out-Null")) `
+        -Action ([scriptblock]::Create("& wevtutil sl `"$n`"$eArg /ms:$newSize | Out-Null; if (`$LASTEXITCODE) { throw `"wevtutil exit `$LASTEXITCODE`" }")) `
         -Undo @{ Kind='EventLog'; Name=$name; OldMaxSize=$oldSize; OldEnabled=$oldEnabled })
 }
 
@@ -204,6 +206,12 @@ $queryXml = @'
   </Query>
 </QueryList>
 '@
+
+if ($WefRole -ne 'None' -and -not (Get-CimInstance Win32_ComputerSystem).PartOfDomain) {
+    Write-BT "WEF needs a domain (it uses Kerberos) and this box isn't joined to one - skipping it." -Level Warn
+    Add-BTFinding 'Logging' 'WEF skipped: not domain joined.' 'Low' 'Use BlueTeam-Monitor.ps1 -SyslogServer and BlueTeam-Collector.ps1 instead.'
+    $WefRole = 'None'
+}
 
 if ($WefRole -eq 'Collector') {
     Write-BT 'WEF collector' -Level Head

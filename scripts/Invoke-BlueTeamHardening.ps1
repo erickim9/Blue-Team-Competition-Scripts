@@ -63,7 +63,8 @@ $listeners | Export-Csv -Path (Join-Path $session 'listening-ports.csv') -NoType
 Get-CimInstance Win32_Service | Select-Object Name, DisplayName, State, StartMode, StartName, PathName |
     Export-Csv -Path (Join-Path $session 'services.csv') -NoTypeInformation
 & netsh advfirewall export (Join-Path $session 'firewall-policy.wfw') | Out-Null
-& auditpol /backup /file:(Join-Path $session 'auditpol-before.csv') | Out-Null
+$auditBackup = Join-Path $session 'auditpol-before.csv'
+& auditpol /backup "/file:$auditBackup" | Out-Null
 Write-BT ("{0} non-loopback listeners recorded:" -f $listeners.Count) -Level Info
 $listeners | ForEach-Object { Write-BT ("  {0,-4} {1,-6} {2}" -f $_.Protocol, $_.Port, $_.Process) -Level Skip }
 
