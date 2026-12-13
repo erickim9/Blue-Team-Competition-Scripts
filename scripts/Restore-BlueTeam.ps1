@@ -96,7 +96,7 @@ foreach ($c in $changes) {
                 Write-BT "NetBIOS on adapter $($c.Index) -> $($c.OldValue)" -Level Ok
             }
             'FirewallRule'    { Remove-NetFirewallRule -Name $c.Name -ErrorAction SilentlyContinue; Write-BT "Firewall rule $($c.Name) removed" -Level Ok }
-            'FirewallProfile' { Set-NetFirewallProfile -Name $c.Name -Enabled ([bool]$c.OldEnabled); Write-BT "Firewall profile $($c.Name) Enabled -> $($c.OldEnabled)" -Level Ok }
+            'FirewallProfile' { Set-NetFirewallProfile -Name $c.Name -Enabled $(if ("$($c.OldEnabled)" -eq 'True') { 'True' } else { 'False' }); Write-BT "Firewall profile $($c.Name) Enabled -> $($c.OldEnabled)" -Level Ok }
             'FirewallLog' {
                 $lb = if ($c.LogBlocked -eq 'True') { 'True' } elseif ($c.LogBlocked -eq 'False') { 'False' } else { 'NotConfigured' }
                 $la = if ($c.LogAllowed -eq 'True') { 'True' } elseif ($c.LogAllowed -eq 'False') { 'False' } else { 'NotConfigured' }

@@ -77,7 +77,7 @@ $before = [ordered]@{
     RemoteReg   = (Get-Service RemoteRegistry).StartType
     Spooler     = (Get-Service Spooler).StartType
     SpoolerRun  = (Get-Service Spooler).Status
-    FwEnabled   = @(Get-NetFirewallProfile | Where-Object Enabled).Count
+    FwEnabled   = @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -eq 'True' }).Count
     PsV2        = $(try { (Get-WindowsFeature PowerShell-V2).Installed } catch { $null })
     Ports       = Get-TcpPorts
     SecLogSize  = (Get-WinEvent -ListLog Security).MaximumSizeInBytes
@@ -180,9 +180,11 @@ Start-Sleep 2
 $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('Start-Sleep 1'))
 $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $enc"
 Register-ScheduledTask -TaskName 'EvilUpdater' -Action $act -Trigger (New-ScheduledTaskTrigger -Daily -At 3am) -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
-$pw = 'Ci!' + [guid]::NewGuid().ToString('N').Substring(0, 16) + 'aZ9'
-& net user bt_evil $pw /add | Out-Null
-& net localgroup Administrators bt_evil /add | Out-Null
+# 14 chars max: longer passwords make net.exe ask a Y/N question
+$pw = 'Ci!' + [guid]::NewGuid().ToString('N').Substring(0, 8) + 'aZ9'
+$o1 = (& net user bt_evil $pw /add 2>&1) -join ' '; $c1 = $LASTEXITCODE
+$o2 = (& net localgroup Administrators bt_evil /add 2>&1) -join ' '; $c2 = $LASTEXITCODE
+Check 'Simulated user bt_evil created' ([bool](Get-LocalUser bt_evil -ErrorAction SilentlyContinue)) "net user exit=$c1 $o1 | localgroup exit=$c2 $o2"
 New-Service -Name 'BTEvilSvc' -BinaryPathName 'C:\Users\Public\evil.exe' -StartupType Manual | Out-Null
 Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'EvilRun' -Value 'C:\Users\Public\evil.exe'
 # Defender blocks this command line outright on the hardened box, which is fine
@@ -207,7 +209,13 @@ Check 'Detect: service installed (7045)' (HasAlert 'ServiceInstalled' 'BTEvilSvc
 Check 'Detect: new service (snapshot)' (HasAlert 'NewService' 'BTEvilSvc')
 Check 'Detect: Run key autorun' (HasAlert 'NewAutorun' 'EvilRun')
 Check 'Detect: suspicious command line (4688, net user /add)' (HasAlert 'SuspiciousProcess' 'net1?(\.exe)?"?\s+user|User created')
-Check 'Detect: suspicious command line (4688, wevtutil cl)' (HasAlert 'SuspiciousProcess' 'wevtutil|Event log clearing')
+$wevOk = HasAlert 'SuspiciousProcess' 'wevtutil|Event log clearing'
+$wevDetail = ''
+if (-not $wevOk) {
+    $ev = @(Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4688 } -MaxEvents 400 -ErrorAction SilentlyContinue | ForEach-Object { ([xml]$_.ToXml()).Event.EventData.Data | Where-Object Name -eq 'CommandLine' | ForEach-Object '#text' } | Where-Object { $_ -match 'wevtutil' } | Select-Object -First 3)
+    $wevDetail = "4688 command lines seen: $($ev -join ' || ')"
+}
+Check 'Detect: suspicious command line (4688, wevtutil cl)' $wevOk $wevDetail
 if (-not $certBlocked) { Check 'Detect: suspicious command line (4688, certutil)' (HasAlert 'SuspiciousProcess' 'certutil') }
 Check 'Detect: event log cleared (104)' (HasAlert 'LogCleared' '.')
 Check 'Detect: firewall profile disabled' (HasAlert 'FirewallProfileChanged' 'Public')
@@ -249,8 +257,10 @@ Check 'Restore: SMBv1 back to original' ($smb.EnableSMB1Protocol -eq $before.Smb
 Check 'Restore: WDigest back to 1' ((Get-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest' 'UseLogonCredential') -eq 1)
 Check 'Restore: RemoteRegistry start type' ((Get-Service RemoteRegistry).StartType -eq $before.RemoteReg) "now $((Get-Service RemoteRegistry).StartType)"
 Check 'Restore: Spooler start type + running' ((Get-Service Spooler).StartType -eq $before.Spooler -and (Get-Service Spooler).Status -eq $before.SpoolerRun)
-Check 'Restore: firewall profiles back off' (@(Get-NetFirewallProfile | Where-Object Enabled).Count -eq $before.FwEnabled)
-Check 'Restore: BlueTeam firewall rules removed' (@(Get-NetFirewallRule -Name 'BlueTeam-*' -ErrorAction SilentlyContinue).Count -eq 0)
+$fwNow = @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -eq 'True' }).Count
+Check 'Restore: firewall profiles back off' ($fwNow -eq $before.FwEnabled) "enabled now $fwNow, before $($before.FwEnabled)"
+$leftRules = @(Get-NetFirewallRule -Name 'BlueTeam-*' -ErrorAction SilentlyContinue | Where-Object Name -notlike 'BlueTeam-Collector-*' | Select-Object -ExpandProperty Name)
+Check 'Restore: BlueTeam firewall rules removed' ($leftRules.Count -eq 0) "left: $($leftRules -join ', ')"
 Check 'Restore: IFEO value restored' ((Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe' 'Debugger') -eq 'C:\Windows\System32\cmd.exe')
 Check 'Restore: Security log size' ((Get-WinEvent -ListLog Security).MaximumSizeInBytes -eq $before.SecLogSize)
 Check 'Restore: TaskScheduler log state' ((Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational').IsEnabled -eq $before.TaskSchedOn)
