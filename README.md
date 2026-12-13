@@ -1,218 +1,207 @@
-# BlueTeam Windows Server Toolkit
+# Blue Team Competition Scripts
 
-Uptime-safe hardening, logging and threat monitoring for **Windows Server 2022 and 2025**, built for blue team competitions (CCDC-style) where scored services have to stay up.
+PowerShell scripts I use for blue team comps (CCDC-style) on Windows Server 2022 and 2025.
+The main goal is to lock things down without taking scored services offline, and to get
+alerts when the red team starts dropping scheduled tasks, services, new admins, etc.
 
-- **Hardening that doesn't break scoring.** Audit mode is the default. Every change is logged and can be undone. Scored services (IIS, DNS, AD, SQL, SMB shares, RDP, WinRM, FTP, SSH and others) are never stopped.
-- **Full telemetry.** Advanced audit policy, process command lines, PowerShell logging, Task Scheduler logging, larger logs and optional Sysmon.
-- **Detection.** A monitor runs every 2 minutes. It reads new events and compares the system against its last snapshot: scheduled tasks (including *hidden* ones), services, listening ports, admins, autoruns, WMI persistence, Defender tampering, firewall changes and sticky-keys backdoors.
-- **Centralized logging.** Alerts and heartbeats go over syslog to a central collector console, Splunk, Graylog or Wazuh. This works in workgroups too. In a domain you can also set up Windows Event Forwarding (WEF) for the raw events.
-
-> Requires PowerShell 5.1 (built in) and an elevated prompt. No internet access is needed and nothing is downloaded.
-
----
+Everything runs on the built-in Windows PowerShell 5.1 and needs an admin prompt. Nothing
+gets downloaded.
 
 ## Quick start
 
-```powershell
-# 1. Copy the repo to the server, then in an elevated PowerShell:
-Set-ExecutionPolicy -Scope Process Bypass -Force
-cd C:\path\to\blueteam-toolkit
+Copy the repo onto the server, open PowerShell as admin:
 
-# 2. Pre-flight: syntax + antivirus check (changes nothing)
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
+cd C:\path\to\Blue-Team-Competition-Scripts
+
+# check syntax + make sure Defender won't block anything (changes nothing)
 .\tools\Test-BlueTeamToolkit.ps1
 
-# 3. AUDIT first - shows what would change, changes nothing
+# dry run - shows what would change
 .\Start-BlueTeam.ps1
 
-# 4. Apply, sending alerts to your collector box
+# do it for real, sending alerts to the box you're watching from
 .\Start-BlueTeam.ps1 -Apply -SyslogServer 10.0.0.50
+```
 
-# 5. On the collector box (any Windows machine the team watches)
+On the box you're watching alerts from:
+
+```powershell
 .\scripts\BlueTeam-Collector.ps1 -OpenFirewall -AllowedSources 10.0.0.0/24
 ```
 
-If something scored breaks:
+If something scored goes down afterwards:
 
 ```powershell
-.\scripts\Restore-BlueTeam.ps1            # undo the last -Apply session
+.\scripts\Restore-BlueTeam.ps1
 ```
 
----
+## What's in here
 
-## Repository layout
+- `Start-BlueTeam.ps1` - runs hardening, logging and installs the monitor
+- `scripts/Invoke-BlueTeamHardening.ps1` - hardening
+- `scripts/Enable-BlueTeamLogging.ps1` - audit policy, PowerShell logging, Sysmon, WEF
+- `scripts/BlueTeam-Monitor.ps1` - detection, runs as a scheduled task every 2 min
+- `scripts/BlueTeam-Collector.ps1` - central console for alerts from all boxes
+- `scripts/Restore-BlueTeam.ps1` - undo
+- `lib/` - shared helpers, and the Defender part of the hardening
+- `config/detections.json` - command line detection regexes (base64'd, see below)
+- `config/sysmon-blueteam.xml` - small Sysmon config
+- `tools/Test-BlueTeamToolkit.ps1` - pre-flight check
 
-| Path | Purpose |
-|---|---|
-| `Start-BlueTeam.ps1` | One-shot wrapper: harden, then logging, then install the monitor |
-| `scripts/Invoke-BlueTeamHardening.ps1` | Port, protocol and service hardening (audit by default) |
-| `scripts/Enable-BlueTeamLogging.ps1` | Audit policy, PowerShell logging, log sizes, Sysmon, WEF |
-| `scripts/BlueTeam-Monitor.ps1` | Detection engine (scheduled task, live watch, or one-off hunt) |
-| `scripts/BlueTeam-Collector.ps1` | Central syslog receiver, host-silence alarm, summaries, WEF viewer |
-| `scripts/Restore-BlueTeam.ps1` | Undo any applied session |
-| `lib/BlueTeam.Common.ps1` | Shared helpers that record every change |
-| `lib/BlueTeam.Defender.ps1` | Defender part of the hardening (a separate file so AV scans it on its own) |
-| `config/detections.json` | Command-line detection regexes (base64, so AV doesn't flag the monitor) |
-| `config/sysmon-blueteam.xml` | Compact Sysmon config focused on competition threats |
-| `tools/Test-BlueTeamToolkit.ps1` | Pre-flight check: syntax plus an AMSI/Defender scan of every script. Changes nothing |
+Output goes to `C:\BlueTeam\` (only SYSTEM and admins can read it): backups and
+`changes.json` for each run, alerts, the monitor's snapshot, PowerShell transcripts,
+and the collector's logs. Set `$env:BLUETEAM_ROOT` to put it somewhere else.
 
-Everything the toolkit writes goes under `C:\BlueTeam\` (ACL: SYSTEM + Administrators only):
+## Hardening
 
-```
-C:\BlueTeam\
-  backups\<time>-harden-apply\   changes.json, findings.json, firewall-policy.wfw, services.csv, listening-ports.csv
-  alerts\alerts.log              human-readable alerts from this host
-  alerts\alerts.jsonl            same, JSON lines
-  state\                         monitor snapshot / baseline
-  transcripts\                   PowerShell transcripts (all users)
-  central\                       collector output (all hosts)
-  bin\                           copy of the monitor used by the scheduled task
-```
+Without `-Apply` it only prints what it would do. With `-Apply` every change is recorded
+so `Restore-BlueTeam.ps1` can put it back.
 
-Set `$env:BLUETEAM_ROOT` to use a different folder.
+What it changes by default:
 
----
+- SMBv1 off, SMB signing enabled (not required), no null sessions or guest SMB logons
+- LLMNR off
+- WDigest off, no LM hashes, no anonymous SAM/share enumeration, NTLMv2 only, Guest
+  disabled, cached logons capped at 4
+- RDP stays on but requires NLA and TLS
+- SSL 2.0/3.0 off, PowerShell 2.0 engine removed (it skips logging), AutoRun off, UAC
+  turned back on if someone disabled it
+- removes IFEO debugger hijacks on sethc/utilman/osk/etc. (sticky keys backdoor)
+- disables RemoteRegistry, WebClient, SSDP, UPnP, Fax, Telnet, Simple TCP, SNMPTRAP and
+  a few consumer services. Print Spooler only gets disabled if the box isn't a print
+  server.
+- Defender: removes "disable Defender" policy keys, turns protections back on, adds ASR
+  rules in audit mode only (they log, they don't block)
 
-## What the hardening does
+It never touches IIS, DNS, AD, SQL, file shares, RDP, WinRM, FTP, SSH, DHCP or SMTP. Use
+`-ExcludeServices` for anything else you need to keep.
 
-### Applied by default with `-Apply` (safe for uptime)
+### Firewall
 
-| Area | Change |
-|---|---|
-| SMB | SMBv1 off, signing *enabled* (negotiated), null-session restrictions, no insecure guest auth |
-| Poisoning | LLMNR off |
-| Credentials | WDigest off, no LM hashes, no anonymous SAM/share enumeration, NTLMv2 only (level 3), Guest disabled, cached logons capped at 4 |
-| RDP | Stays **on**, with NLA, TLS and high encryption |
-| Legacy | SSL 2.0/3.0 off, PowerShell 2.0 engine removed (it bypasses logging), AutoRun off, UAC re-enabled if it was off |
-| Backdoors | Removes IFEO `Debugger` hijacks on sethc, utilman, osk, Magnify, Narrator, DisplaySwitch and AtBroker |
-| Services | Disables RemoteRegistry, WebClient, SSDP, UPnP, Fax, Telnet, Simple TCP, SNMPTRAP, LLTD and consumer services. Print Spooler is disabled **only if** there is no print role and no shared printer |
-| Firewall | See below |
-| Defender | Removes "disable Defender" policy keys, turns real-time, behavior and script scanning back on, enables PUA and 9 ASR rules in **AUDIT** mode (they log but never block) |
+This is the part most likely to kill uptime, so it's careful:
 
-### Firewall logic (the uptime-safe part)
+1. The current policy gets exported first (`firewall-policy.wfw` in the backup folder).
+2. If a profile is off, it adds allow rules for every port that's listening right now,
+   plus ping, and only then turns the profile on.
+3. If the firewall is already on, existing rules are left alone.
+4. Logging gets turned on for allowed and dropped traffic.
+5. Common backdoor ports (23, 4444, 1337, 5900, 31337, etc.) get block rules, but only if
+   nothing is listening on them. If something is, it tells you instead.
 
-1. The current policy is exported to `firewall-policy.wfw` first.
-2. If a profile is **off**, an allow rule is created for **every port listening right now**, plus ping, *before* the profile is turned on. Anything scored that was reachable stays reachable.
-3. If profiles are already on, existing rules and default actions are left alone. A default-allow inbound profile is reported as a finding.
-4. Logging is turned on for both allowed and dropped traffic (32 MB, `pfirewall.log`).
-5. Inbound block rules are added for classic backdoor ports (23, 69/udp, 512-514, 1337, 4444, 4899, 5800-5902, 6666-6669, 12345, 31337), **but only for ports where nothing is listening**. If something is listening on one of them, it is reported instead.
+### Optional switches
 
-### Opt-in switches (can affect old clients or need a reboot)
+These can break old clients or need a reboot, so they're off by default:
 
-| Switch | Effect |
-|---|---|
-| `-RequireSmbSigning` | Require SMB signing (blocks NTLM relay) |
-| `-StrictNTLM` | LmCompatibilityLevel 5 (refuse LM/NTLMv1) |
-| `-DisableLegacyTLS` | TLS 1.0/1.1 off server-side (already off by default on 2025) |
-| `-DisableNetBIOS` | NetBIOS over TCP/IP off and P-node mode |
-| `-EnableLsaProtection` | LSASS as a protected process (blocks mimikatz). **Reboot required** |
-| `-RemoveDefenderExclusions` | Delete all Defender exclusions (by default they are only reported) |
-| `-ExcludeServices Spooler,...` | Never touch these services |
-| `-SkipFirewall` / `-SkipServices` / `-SkipDefender` / `-NoBackdoorPortBlocks` | Skip whole sections |
+- `-RequireSmbSigning`
+- `-StrictNTLM` - refuse LM/NTLMv1
+- `-DisableLegacyTLS` - TLS 1.0/1.1 off (already off on 2025)
+- `-DisableNetBIOS`
+- `-EnableLsaProtection` - RunAsPPL, needs a reboot
+- `-RemoveDefenderExclusions` - by default exclusions are only reported
 
-### Report-only findings
+There's also `-SkipFirewall`, `-SkipServices`, `-SkipDefender` and `-NoBackdoorPortBlocks`.
 
-These are never changed automatically: unquoted service paths, replaced accessibility binaries, non-default Winlogon Userinit/Shell, AppInit_DLLs, other IFEO debuggers, `LocalAccountTokenFilterPolicy=1`, default SNMP communities, shells listening on ports, exposed risky ports, Defender exclusions and LSA protection status.
-
----
+Some things are only reported, never changed: unquoted service paths, replaced sticky
+keys binaries, weird Winlogon Userinit/Shell values, AppInit_DLLs, other IFEO debuggers,
+`LocalAccountTokenFilterPolicy=1`, default SNMP communities, shells listening on ports.
 
 ## Logging
 
-`Enable-BlueTeamLogging.ps1 -Apply` sets up the following:
+`Enable-BlueTeamLogging.ps1 -Apply` turns on:
 
-- **Advanced audit policy** (set by GUID so it works in any OS language, and only ever adds). It covers logon/logoff, process creation, scheduled-task object access (4698-4702), security system extension (4697), user/group/computer account management, audit and authentication policy changes, firewall rule changes (4946-4948), sensitive privilege use and file shares. Domain controllers also get Kerberos and DS changes.
-- **Command line in 4688** events.
-- **PowerShell** script block (4104), module (4103) and transcription logging to `C:\BlueTeam\transcripts`.
-- **Channels enabled or enlarged:** Security 1 GB, PowerShell Operational 512 MB, TaskScheduler Operational (off by default in Windows), Defender, WMI-Activity, RDP, Firewall, BITS, WinRM, SMBServer, CodeIntegrity, Sysmon.
-- A **`BlueTeam` event log** that holds the monitor's alerts.
-- **Sysmon (optional).** Copy `Sysmon64.exe` from Sysinternals to the server yourself, then use `-SysmonPath D:\Sysmon64.exe`. The binary must have a valid Microsoft signature. Running it this way accepts the Sysinternals EULA.
+- advanced audit policy for logons, process creation (with command line), scheduled
+  tasks (4698-4702), service installs, account/group changes, policy changes and
+  firewall rule changes. Kerberos and DS changes too on DCs. Set by GUID so it works on
+  non-English installs, and it only turns things on.
+- PowerShell script block, module and transcription logging (transcripts go to
+  `C:\BlueTeam\transcripts`)
+- bigger logs (Security 1 GB), and the Task Scheduler operational log, which is off by
+  default
+- a `BlueTeam` event log for alerts
+- Sysmon if you pass `-SysmonPath` - copy Sysmon64.exe over yourself, it has to be signed
+  by Microsoft
 
----
+## Getting logs to one place
 
-## Centralized logging
+Two ways, you can use both.
 
-There are two complementary paths.
-
-### A) Syslog alerts: works everywhere, including workgroups
-
-Every monitor sends its **alerts and a heartbeat every pass** to a syslog server over UDP:
+Syslog (works on workgroups): every monitor sends its alerts plus a heartbeat to a
+syslog server.
 
 ```powershell
-# On each server
-.\scripts\BlueTeam-Monitor.ps1 -Install -SyslogServer 10.0.0.50 [-SyslogPort 514]
+# each server
+.\scripts\BlueTeam-Monitor.ps1 -Install -SyslogServer 10.0.0.50
 
-# On the collector
+# the box you watch from
 .\scripts\BlueTeam-Collector.ps1 -OpenFirewall -AllowedSources 10.0.0.0/24
-.\scripts\BlueTeam-Collector.ps1 -Summary         # counts per host, top rules, latest critical alerts
+.\scripts\BlueTeam-Collector.ps1 -Summary
 ```
 
-The collector shows a live, color-coded feed and beeps on Critical alerts. It saves `central\all.jsonl` and `central\<host>.log`. **If a host stops sending heartbeats for 6 minutes it raises `HOST SILENT`.** That catches a red team killing the monitor or a box going down. You can point `-SyslogServer` at Splunk, Graylog, Wazuh or rsyslog instead, since the payload is JSON inside an RFC 5424 message.
+The collector color codes alerts and beeps on critical ones. If a host goes quiet for 6
+minutes it prints `HOST SILENT`, which usually means someone killed the monitor or the
+box is down. You can also point `-SyslogServer` at Splunk/Graylog/Wazuh, the message body
+is JSON.
 
-### B) Windows Event Forwarding: raw events, domain only
+Windows Event Forwarding (domain only, since it uses Kerberos):
 
 ```powershell
-# Log server
+# log server
 .\scripts\Enable-BlueTeamLogging.ps1 -Apply -WefRole Collector
-# Every other server
+# everything else
 .\scripts\Enable-BlueTeamLogging.ps1 -Apply -WefRole Forwarder -CollectorFqdn logs01.corp.local
-# Check / view on the collector
+# check it
 wecutil gr BlueTeam-Forwarded
 .\scripts\BlueTeam-Collector.ps1 -ShowForwarded
 ```
 
-The collector creates a source-initiated subscription that accepts all Domain Computers and Domain Controllers. It forwards high-value Security, System, PowerShell, TaskScheduler, Defender, WMI and RDP events, all Sysmon events and the `BlueTeam` alert log into **Forwarded Events**. Setting up a forwarder restarts WinRM once, which takes a couple of seconds.
-
----
+Forwarded events end up in Event Viewer under Forwarded Events. The forwarder setup
+restarts WinRM once.
 
 ## Monitor
 
 ```powershell
-.\scripts\BlueTeam-Monitor.ps1 -Hunt        # one-off sweep of existing persistence
-.\scripts\BlueTeam-Monitor.ps1 -Watch       # live console every 30 s
-.\scripts\BlueTeam-Monitor.ps1 -Install     # scheduled task 'BlueTeam-Monitor' (SYSTEM, every 2 min + at boot)
+.\scripts\BlueTeam-Monitor.ps1 -Hunt        # one-off sweep for existing persistence
+.\scripts\BlueTeam-Monitor.ps1 -Watch       # live in the console
+.\scripts\BlueTeam-Monitor.ps1 -Install     # scheduled task, every 2 min as SYSTEM
 .\scripts\BlueTeam-Monitor.ps1 -Uninstall
-Get-Content C:\BlueTeam\alerts\alerts.log -Wait -Tail 30    # follow alerts locally
+Get-Content C:\BlueTeam\alerts\alerts.log -Wait -Tail 30
 ```
 
-The first run records a **baseline** and hunts for persistence that is already there. Every later run alerts once on each change.
+The first run saves a baseline and does a hunt. After that it alerts once per change. It
+never kills, deletes or blocks anything, so a false positive can't take a service down.
 
-### Scheduled-task detection
+Scheduled tasks get the most attention since that's where red team usually hides stuff:
 
-- Events 4698, 4699 and 4702 (Security) and 106, 140 and 141 (TaskScheduler) show *who* created, changed or deleted *what*, including the full action command.
-- Snapshot diffs catch new tasks, changed actions or principals, and changed triggers, repetition or hidden settings.
-- **Hidden tasks.** A task whose registry `SD` value was deleted is invisible to `schtasks` but is caught here.
-- **Risk scoring** for new or changed tasks looks for actions in user-writable paths, LOLBins (mshta, regsvr32, rundll32, certutil, bitsadmin and others), URLs, encoded or IEX PowerShell, non-Microsoft tasks running as SYSTEM from odd paths, repetition every 5 minutes or less, and non-Windows binaries hiding under `\Microsoft\`.
+- 4698/4699/4702 and Task Scheduler 106/140/141 tell you who made or changed what
+- the snapshot diff catches new tasks and changed actions, users, triggers or hidden
+  flags
+- tasks hidden by deleting their `SD` registry value (they don't show in schtasks) get
+  flagged
+- new or changed tasks get scored: exe in a user-writable folder, LOLBins (mshta,
+  rundll32, certutil, ...), URLs, encoded/IEX PowerShell, SYSTEM tasks running from odd
+  paths, tasks repeating every few minutes, non-Microsoft binaries hiding under
+  `\Microsoft\`
 
-### Other detections (sample)
+It also alerts on log clearing, new admins, new users, new services or changed service
+paths, Run keys/Winlogon/IFEO changes, WMI persistence, Defender being turned off or
+getting exclusions, firewall changes, brute force, RDP logons, LSASS dumping and download
+cradles, web servers spawning shells, new listening ports, and scored services stopping
+or their ports going away.
 
-| Severity | Examples |
-|---|---|
-| Critical | Log cleared (1102/104), member added to Administrators or Domain Admins, Defender disabled or exclusion added, WMI permanent subscription, firewall profile turned off, service binary path changed, LSASS dump or mimikatz command lines, download cradles, web server spawning a shell (web shell), sticky-keys backdoor, shell process listening on a port, hidden scheduled task |
-| High | New user, new service (7045/4697), new scheduled task, new autorun (Run keys, Winlogon, IFEO, SilentProcessExit, LSA packages, Startup folder), brute force (at least 10 failures from one IP), logon type 9 (pass-the-hash style), CreateRemoteThread (Sysmon) |
-| Medium | RDP logons, firewall rule changes, **scored-service warnings**: an automatic service stopped, a service crashed (7034), or a listening port disappeared |
+## Notes
 
-The monitor **never blocks, kills or deletes anything**. It only reports, so a false positive can't take a service down.
-
----
-
-## Competition playbook
-
-1. **First 5 minutes:** run `.\Start-BlueTeam.ps1` (audit) on each box and read the findings. Change passwords.
-2. Run `.\Start-BlueTeam.ps1 -Apply -SyslogServer <collector>` on each box. Use `-ExcludeServices` for anything the scoring needs (for example `Spooler` on a print server).
-3. Start `BlueTeam-Collector.ps1` on the watch station and keep it visible.
-4. Check the scoring dashboard. If anything went down, run `Restore-BlueTeam.ps1 -Only Service` or `-Only FirewallRule`, or restore everything.
-5. Once services are confirmed, consider the opt-in switches and tighten firewall default actions per scored port.
-
----
-
-## Notes and limitations
-
-- **Antivirus.** Detection tools contain the same keywords as attack tools, so Defender's AMSI can mistake them for malware. The toolkit is split up and encodes its detection patterns so that every script passes a Defender AMSI scan. Signatures change, though, so run `tools\Test-BlueTeamToolkit.ps1` on each server first. It only scans and runs nothing. If a file is reported as blocked, add a Defender exclusion for the toolkit folder on that box.
-- Checked under Windows PowerShell 5.1 for syntax and for AMSI scanning. The monitor's snapshot/diff and detection logic was also exercised read-only. **Run it in audit mode and try it in a lab before a competition.** Every environment is different.
-- WEF over HTTP relies on Kerberos, so it needs a domain. In workgroups use the syslog path.
-- The syslog transport is unauthenticated UDP. Restrict the collector with `-AllowedSources`.
-- `-EnableLsaProtection`, TLS changes and UAC changes take effect after a reboot.
-- Restore puts settings back but keeps the `BlueTeam` event log and `C:\BlueTeam`.
+- Defender doesn't love these scripts. Detection code has a lot of the same keywords as
+  attack tools, so the command line regexes are stored base64'd in
+  `config/detections.json` and the Defender hardening lives in its own file. Run
+  `tools\Test-BlueTeamToolkit.ps1` on each box first. If it says something's blocked,
+  add a Defender exclusion for the folder.
+- Try it in a lab before a comp, environments differ.
+- The syslog traffic is unauthenticated UDP, so use `-AllowedSources` on the collector.
+- LSA protection, TLS and UAC changes need a reboot.
+- Restore leaves `C:\BlueTeam` and the `BlueTeam` event log in place.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Use only on systems you are authorized to administer.
+MIT. Only use this on systems you're allowed to manage.

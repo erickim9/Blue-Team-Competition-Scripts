@@ -2,27 +2,22 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Central console for the BlueTeam toolkit: receives alerts from every server's
-    BlueTeam-Monitor over syslog (UDP), stores them, and flags hosts that go silent.
+    Collects alerts from every box's monitor over syslog and shows them in one place.
 
 .DESCRIPTION
-    Works in domain AND workgroup networks (no authentication needed - it is UDP syslog).
-    Run it on whichever box the team watches (a jump host, the WEF collector, a laptop).
+    Plain UDP syslog, so no domain needed. Run it on whatever machine the team is
+    watching. Everything gets written to C:\BlueTeam\central\.
 
-      * Live, colour-coded alert feed from all hosts
-      * Stores everything in C:\BlueTeam\central\all.jsonl and <host>.log
-      * Heartbeat tracking: if a monitor is killed / a host goes down you get a
-        HOST SILENT warning after -SilentMinutes
-      * Non-BlueTeam syslog (firewalls, Linux boxes) is stored as raw lines too
-      * -Summary  prints counts per host/severity and the latest critical alerts
-      * -ShowForwarded tails the WEF "ForwardedEvents" log on a WEF collector
+    If a host stops sending heartbeats for -SilentMinutes you get a HOST SILENT
+    warning - usually means the monitor got killed or the box is down.
+
+    -Summary prints counts per host and the latest high/critical alerts.
+    -ShowForwarded tails ForwardedEvents on a WEF collector.
 
 .EXAMPLE
     .\BlueTeam-Collector.ps1 -OpenFirewall -AllowedSources 10.0.0.0/24
 .EXAMPLE
     .\BlueTeam-Collector.ps1 -Summary
-.EXAMPLE
-    .\BlueTeam-Collector.ps1 -ShowForwarded
 #>
 [CmdletBinding(DefaultParameterSetName='Listen')]
 param(
@@ -44,7 +39,7 @@ $AllFile = Join-Path $Central 'all.jsonl'
 $Rank  = @{ Info=0; Low=1; Medium=2; High=3; Critical=4 }
 $Color = @{ Info='Gray'; Low='DarkCyan'; Medium='Yellow'; High='Red'; Critical='Magenta' }
 
-# ------------------------------------------------------------------ summary
+# --- summary
 if ($Summary) {
     if (-not (Test-Path $AllFile)) { Write-BT "No alerts collected yet ($AllFile)." -Level Warn; return }
     $alerts = Get-Content $AllFile | ForEach-Object { try { $_ | ConvertFrom-Json } catch {} } | Where-Object { $_ -and $_.rule -ne 'Heartbeat' }
@@ -63,7 +58,7 @@ if ($Summary) {
     return
 }
 
-# ------------------------------------------------------------------ WEF forwarded events
+# --- WEF forwarded events
 if ($ShowForwarded) {
     Write-BT 'Tailing ForwardedEvents (Ctrl+C to stop)' -Level Head
     $since = (Get-Date).AddMinutes(-15)
@@ -79,7 +74,7 @@ if ($ShowForwarded) {
     }
 }
 
-# ------------------------------------------------------------------ syslog listener
+# --- syslog listener
 if ($OpenFirewall) {
     $rn = "BlueTeam-Collector-UDP-$Port"
     if (-not (Get-NetFirewallRule -Name $rn -ErrorAction SilentlyContinue)) {

@@ -2,28 +2,26 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Reverts changes made by Invoke-BlueTeamHardening.ps1 / Enable-BlueTeamLogging.ps1.
+    Undoes changes made by the hardening and logging scripts.
 
 .DESCRIPTION
-    Reads <backup>\changes.json and undoes each applied change in reverse order.
-    Use it if a scored service breaks after hardening.
+    Reads changes.json from a backup folder and reverts it in reverse order.
+    With no -BackupPath it uses the newest -Apply run.
 
 .EXAMPLE
-    .\Restore-BlueTeam.ps1 -List                       # show backup sessions
+    .\Restore-BlueTeam.ps1 -List
 .EXAMPLE
-    .\Restore-BlueTeam.ps1                             # undo the most recent -Apply session
+    .\Restore-BlueTeam.ps1
 .EXAMPLE
     .\Restore-BlueTeam.ps1 -BackupPath C:\BlueTeam\backups\20261126-101500-harden-apply -Only Service
-.EXAMPLE
-    .\Restore-BlueTeam.ps1 -BackupPath <dir> -RestoreFirewallPolicy   # full firewall import
 #>
 [CmdletBinding()]
 param(
     [string]$BackupPath,
     [switch]$List,
-    # Only undo these kinds (Registry, RegistryRemove, Service, SmbServer, FirewallRule, FirewallProfile, ...)
+    # only undo these kinds, e.g. Service, FirewallRule, Registry
     [string[]]$Only,
-    # Import the complete firewall policy exported before hardening (overwrites ALL rules)
+    # re-import the full firewall export (replaces ALL rules)
     [switch]$RestoreFirewallPolicy
 )
 
@@ -48,7 +46,7 @@ if (-not $BackupPath) {
 }
 $file = Join-Path $BackupPath 'changes.json'
 if (-not (Test-Path $file)) { throw "No changes.json in $BackupPath" }
-# PS 5.1 emits a JSON array as ONE pipeline object - ForEach-Object unrolls it
+# PS 5.1 passes a JSON array down the pipeline as one object, ForEach-Object unrolls it
 $changes = @(Get-Content $file -Raw | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.Applied })
 [array]::Reverse($changes)
 if ($Only) { $changes = @($changes | Where-Object { $Only -contains $_.Kind }) }

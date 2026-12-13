@@ -1,17 +1,15 @@
-﻿<#
-    BlueTeam.Defender.ps1 - Microsoft Defender section of Invoke-BlueTeamHardening.ps1.
-    Dot-sourced by the hardening script (shares its session / change tracking).
-    Kept in its own file so AV heuristics scan it separately from the firewall section.
+<#
+    Defender part of the hardening script, dot-sourced from Invoke-BlueTeamHardening.ps1.
+    It's a separate file because Defender flags the firewall and Defender code as
+    tampering when they sit in the same script.
 #>
-# =====================================================================================
-# 9. Microsoft Defender (no blocking: ASR rules in AUDIT mode)
-# =====================================================================================
+# --- Defender (ASR rules go in audit mode, nothing gets blocked)
 if (-not $SkipDefender -and (Get-Command Get-MpPreference -ErrorAction SilentlyContinue)) {
     Write-BT 'Microsoft Defender' -Level Head
     $wd = Get-Service WinDefend -ErrorAction SilentlyContinue
     if (-not $wd) { Write-BT 'Defender service not present - skipping' -Level Skip }
     else {
-        # Policy keys red teams use to kill Defender
+        # policy keys commonly used to turn Defender off
         $pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender'
         foreach ($v in 'DisableAntiSpyware','DisableAntiVirus') { $x = Get-BTRegValue $pol $v; if ($x -and [int]$x.Value -ne 0) { Remove-BTRegistryValue $pol $v -Reason "Remove Defender kill-switch policy $v" } }
         foreach ($v in 'DisableRealtimeMonitoring','DisableBehaviorMonitoring','DisableOnAccessProtection','DisableScanOnRealtimeEnable','DisableIOAVProtection') {
@@ -31,7 +29,7 @@ if (-not $SkipDefender -and (Get-Command Get-MpPreference -ErrorAction SilentlyC
             if ([int]$mp.PUAProtection -eq 0) {
                 [void](Invoke-BTAction -Description 'Defender PUA protection in AUDIT mode' -Action { Set-MpPreference -PUAProtection AuditMode } -Undo @{ Kind='MpPreference'; Name='PUAProtection'; OldValue=0 })
             }
-            # ASR rules - AUDIT only (2). Never downgrades a rule that is already Enabled (1).
+            # audit mode only, and don't touch rules that are already configured
             $asr = [ordered]@{
                 '9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2' = 'Credential stealing from LSASS'
                 'd1e49aac-8f56-4280-b9ba-993a6d77406c' = 'Process creation from PSExec/WMI'
@@ -49,7 +47,7 @@ if (-not $SkipDefender -and (Get-Command Get-MpPreference -ErrorAction SilentlyC
                 if ($have.ContainsKey($id)) { Write-BT "OK      ASR '$($asr[$id])' already configured (action $($have[$id]))" -Level Ok; continue }
                 [void](Invoke-BTAction -Description "ASR rule AUDIT: $($asr[$id])" -Action ([scriptblock]::Create("Add-MpPreference -AttackSurfaceReductionRules_Ids $id -AttackSurfaceReductionRules_Actions AuditMode")) -Undo @{ Kind='AsrRule'; Id=$id })
             }
-            # Exclusions are a favourite red-team trick
+            # red team loves adding exclusions
             $ex = @()
             foreach ($t in 'ExclusionPath','ExclusionProcess','ExclusionExtension','ExclusionIpAddress') { foreach ($v in @($mp.$t)) { if ($v -and $v -notmatch '^N/A') { $ex += [pscustomobject]@{ Type=$t; Value=$v } } } }
             foreach ($e in $ex) {

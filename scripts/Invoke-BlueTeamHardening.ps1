@@ -1,27 +1,23 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Uptime-safe hardening for Windows Server 2022 / 2025 (blue team competitions).
+    Hardens Server 2022/2025 without breaking scored services.
 
 .DESCRIPTION
-    Hardens commonly abused protocols, ports and services WITHOUT touching anything that a
-    scoring engine is likely to check (IIS, DNS, AD DS, SQL, SMB file sharing, RDP, WinRM,
-    FTP, SSH, DHCP, SMTP ...).
+    Runs in audit mode unless you pass -Apply. Every change is logged to
+    C:\BlueTeam\backups\<timestamp>\changes.json so Restore-BlueTeam.ps1 can undo it.
 
-    Design rules:
-      * Default is AUDIT mode - it only reports. Add -Apply to make changes.
-      * Every change is recorded and reversible with Restore-BlueTeam.ps1.
-      * The firewall is never switched to "block" in a way that can drop a service that is
-        currently listening: if a profile is OFF, allow rules are created for every current
-        listener (plus ICMP echo) BEFORE the profile is turned on.
-      * Anything that can break legacy clients (SMB signing required, NTLMv1 refusal,
-        TLS 1.0/1.1 off, NetBIOS off, LSA protection) is opt-in.
+    Things scoring usually checks (IIS, DNS, AD, SQL, SMB shares, RDP, WinRM, FTP,
+    SSH, ...) are left alone. If the firewall is off, it adds allow rules for whatever
+    is listening right now before turning it on.
+
+    Anything that can break old clients or needs a reboot is behind a switch.
 
 .EXAMPLE
-    .\Invoke-BlueTeamHardening.ps1                  # audit only, shows what would change
+    .\Invoke-BlueTeamHardening.ps1
 .EXAMPLE
-    .\Invoke-BlueTeamHardening.ps1 -Apply           # apply safe defaults
+    .\Invoke-BlueTeamHardening.ps1 -Apply
 .EXAMPLE
     .\Invoke-BlueTeamHardening.ps1 -Apply -ExcludeServices Spooler -RequireSmbSigning
 #>
@@ -29,14 +25,14 @@
 param(
     [switch]$Apply,
 
-    # Services you need to keep (e.g. a scored print server) - never touched.
+    # services to leave alone, e.g. Spooler on a scored print server
     [string[]]$ExcludeServices = @(),
 
     [switch]$SkipFirewall,
     [switch]$SkipServices,
     [switch]$SkipDefender,
 
-    # Opt-in items that can break old clients / need a reboot
+    # opt-in: can break old clients or need a reboot
     [switch]$RequireSmbSigning,
     [switch]$StrictNTLM,
     [switch]$DisableLegacyTLS,
@@ -44,7 +40,7 @@ param(
     [switch]$EnableLsaProtection,
     [switch]$RemoveDefenderExclusions,
 
-    # Do not add block rules for known backdoor ports
+    # skip the block rules for common backdoor ports
     [switch]$NoBackdoorPortBlocks
 )
 
@@ -55,14 +51,12 @@ Initialize-BTDirectories
 $session = Start-BTSession -Name 'harden' -Apply:$Apply
 $os = Get-BTOSInfo
 
-# Services that scoring engines commonly check. We never modify these, only report them.
+# commonly scored services - only reported, never touched
 $ProtectedServices = @('W3SVC','WAS','FTPSVC','DNS','NTDS','Netlogon','Kdc','DFSR','LanmanServer','LanmanWorkstation',
     'TermService','WinRM','sshd','DHCPServer','SMTPSVC','MSSQLSERVER','SQLSERVERAGENT','MSExchangeIS','MSExchangeTransport',
     'IISADMIN','CertSvc','W32Time','SNMP','MySQL','MySQL80','postgresql-x64-16','Apache2.4','nginx')
 
-# =====================================================================================
-# 0. Snapshot / backups
-# =====================================================================================
+# --- snapshot current state
 Write-BT 'Snapshot of current state' -Level Head
 $listeners = @(Get-BTListeningPorts)
 $listeners | Export-Csv -Path (Join-Path $session 'listening-ports.csv') -NoTypeInformation
@@ -73,9 +67,7 @@ Get-CimInstance Win32_Service | Select-Object Name, DisplayName, State, StartMod
 Write-BT ("{0} non-loopback listeners recorded:" -f $listeners.Count) -Level Info
 $listeners | ForEach-Object { Write-BT ("  {0,-4} {1,-6} {2}" -f $_.Protocol, $_.Port, $_.Process) -Level Skip }
 
-# =====================================================================================
-# 1. SMB
-# =====================================================================================
+# --- SMB
 Write-BT 'SMB hardening' -Level Head
 $smb = Get-SmbServerConfiguration
 function Set-BTSmb([string]$Setting, [bool]$Value, [string]$Reason) {
@@ -93,9 +85,7 @@ elseif (-not $smb.RequireSecuritySignature) {
 Set-BTRegistry 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' 'RestrictNullSessAccess' 1 -Reason 'Restrict anonymous (null session) access to shares/pipes'
 Set-BTRegistry 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters' 'AllowInsecureGuestAuth' 0 -Reason 'Block insecure guest SMB logons (client side)'
 
-# =====================================================================================
-# 2. Name resolution poisoning (Responder / mitm6 style attacks)
-# =====================================================================================
+# --- LLMNR / NetBIOS (Responder)
 Write-BT 'Name-resolution poisoning' -Level Head
 Set-BTRegistry 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient' 'EnableMulticast' 0 -Reason 'Disable LLMNR'
 if ($DisableNetBIOS) {
@@ -110,9 +100,7 @@ if ($DisableNetBIOS) {
     }
 }
 
-# =====================================================================================
-# 3. Credential protection
-# =====================================================================================
+# --- credentials
 Write-BT 'Credential protection' -Level Head
 $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
 Set-BTRegistry 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest' 'UseLogonCredential' 0 -Reason 'WDigest: no cleartext passwords in LSASS'
@@ -131,7 +119,7 @@ if ($EnableLsaProtection) {
     $ppl = Get-BTRegValue $lsa 'RunAsPPL'
     if (-not $ppl -or [int]$ppl.Value -eq 0) { Add-BTFinding 'LSA' 'LSA protection (RunAsPPL) is off - mimikatz can read LSASS.' 'Medium' 'Use -EnableLsaProtection and reboot during a quiet window.' }
 }
-# Cached logons: keep a few so admins can still log in if the DC is down
+# keep a few cached logons in case the DC goes down
 $cached = Get-BTRegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' 'CachedLogonsCount'
 if ($cached -and [int]$cached.Value -gt 4) {
     Set-BTRegistry 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' 'CachedLogonsCount' '4' -Type String -Reason 'Reduce cached domain credentials to 4'
@@ -149,7 +137,7 @@ try {
     } else { Write-BT 'OK      Guest account disabled' -Level Ok }
 } catch { Write-BT "Could not query Guest account: $($_.Exception.Message)" -Level Warn }
 
-# Local admin token filter (pass-the-hash with local accounts) - report only, can break scoring
+# LocalAccountTokenFilterPolicy: report only, changing it can break scoring
 $tf = Get-BTRegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'LocalAccountTokenFilterPolicy'
 if ($tf -and [int]$tf.Value -eq 1) {
     Add-BTFinding 'Accounts' 'LocalAccountTokenFilterPolicy=1: remote admin with local accounts (pass-the-hash) is allowed.' 'Medium' 'Set to 0 if no scoring check uses a LOCAL admin account remotely.'
@@ -159,18 +147,14 @@ if ($uac -and [int]$uac.Value -eq 0) {
     Set-BTRegistry 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableLUA' 1 -Reason 'Re-enable UAC (was disabled; takes effect after reboot)'
 }
 
-# =====================================================================================
-# 4. RDP (kept ON - only tightened)
-# =====================================================================================
+# --- RDP (stays on)
 Write-BT 'RDP' -Level Head
 $rdp = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
 Set-BTRegistry $rdp 'UserAuthentication' 1 -Reason 'Require Network Level Authentication for RDP'
 Set-BTRegistry $rdp 'SecurityLayer' 2 -Reason 'RDP uses TLS security layer'
 Set-BTRegistry $rdp 'MinEncryptionLevel' 3 -Reason 'RDP high encryption'
 
-# =====================================================================================
-# 5. Legacy protocols / TLS
-# =====================================================================================
+# --- legacy stuff
 Write-BT 'Legacy protocols' -Level Head
 $sch = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols'
 foreach ($p in 'SSL 2.0','SSL 3.0') {
@@ -185,7 +169,7 @@ if ($DisableLegacyTLS) {
 } elseif (-not $os.Is2025) {
     Add-BTFinding 'TLS' 'TLS 1.0/1.1 may still be enabled (Server 2022 default).' 'Low' 'Use -DisableLegacyTLS if scoring clients support TLS 1.2.'
 }
-# PowerShell v2 engine lets attackers bypass script-block logging / AMSI
+# PS v2 skips script block logging and AMSI
 if (Test-BTFeatureInstalled 'PowerShell-V2') {
     [void](Invoke-BTAction -Description 'Remove the PowerShell 2.0 engine (logging/AMSI bypass)' `
         -Action { Uninstall-WindowsFeature -Name PowerShell-V2 -ErrorAction Stop | Out-Null } `
@@ -194,9 +178,7 @@ if (Test-BTFeatureInstalled 'PowerShell-V2') {
 Set-BTRegistry 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoDriveTypeAutoRun' 255 -Reason 'Disable AutoRun on all drives'
 Set-BTRegistry 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoAutorun' 1 -Reason 'Disable AutoRun commands'
 
-# =====================================================================================
-# 6. Backdoor / persistence cleanup that is always safe
-# =====================================================================================
+# --- backdoors / persistence
 Write-BT 'Accessibility-feature backdoors (sticky keys etc.)' -Level Head
 $ifeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
 $a11y = 'sethc.exe','utilman.exe','osk.exe','Magnify.exe','Narrator.exe','DisplaySwitch.exe','AtBroker.exe'
@@ -213,7 +195,7 @@ foreach ($exe in $a11y) {
         Add-BTFinding 'Backdoor' "$p has been REPLACED with a shell binary." 'Critical' 'Restore it: sfc /scanfile=<path> (or copy from a clean server).'
     }
 }
-# Any other IFEO debuggers / SilentProcessExit monitors
+# other IFEO debuggers
 Get-ChildItem $ifeo -ErrorAction SilentlyContinue | ForEach-Object {
     $d = $_.GetValue('Debugger')
     if ($d -and $a11y -notcontains $_.PSChildName) { Add-BTFinding 'Persistence' "IFEO debugger on $($_.PSChildName): $d" 'High' 'Remove if not expected.' }
@@ -225,14 +207,12 @@ if ($sh -and $sh.Value -notmatch '^(?i)explorer\.exe$') { Add-BTFinding 'Persist
 $appinit = Get-BTRegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows' 'AppInit_DLLs'
 if ($appinit -and "$($appinit.Value)".Trim()) { Add-BTFinding 'Persistence' "AppInit_DLLs = $($appinit.Value)" 'High' 'Clear unless a known product needs it.' }
 
-# Unquoted service paths with spaces (privilege escalation)
+# unquoted service paths
 Get-CimInstance Win32_Service | Where-Object {
     $_.PathName -and $_.PathName -notmatch '^\s*"' -and ($_.PathName -split '\.exe')[0] -match ' ' -and $_.PathName -notmatch '^(?i)C:\\Windows\\'
 } | ForEach-Object { Add-BTFinding 'Services' "Unquoted service path: $($_.Name) -> $($_.PathName)" 'Medium' 'Quote the ImagePath in HKLM\SYSTEM\CurrentControlSet\Services\<name>.' }
 
-# =====================================================================================
-# 7. Services
-# =====================================================================================
+# --- services
 if (-not $SkipServices) {
     Write-BT 'Unneeded / abusable services' -Level Head
     $toDisable = [ordered]@{
@@ -252,7 +232,7 @@ if (-not $SkipServices) {
         'XblAuthManager' = 'Xbox Live auth'
         'XblGameSave'    = 'Xbox Live game save'
     }
-    # Print Spooler: PrintNightmare. Only disable when this box is NOT acting as a print server.
+    # Spooler (PrintNightmare) - only if this isn't a print server
     $isPrintServer = (Test-BTFeatureInstalled 'Print-Services') -or (Test-BTFeatureInstalled 'Print-Server')
     $shared = @()
     try { $shared = @(Get-Printer -ErrorAction Stop | Where-Object { $_.Shared }) } catch {}
@@ -280,9 +260,7 @@ if (-not $SkipServices) {
     }
 }
 
-# =====================================================================================
-# 8. Firewall (uptime-safe)
-# =====================================================================================
+# --- firewall
 if (-not $SkipFirewall) {
     Write-BT 'Windows Firewall' -Level Head
     $profiles = Get-NetFirewallProfile
@@ -325,7 +303,7 @@ if (-not $SkipFirewall) {
     }
 
     if (-not $NoBackdoorPortBlocks) {
-        # Classic bind-shell / remote-control ports. Only blocked when NOTHING is listening on them.
+        # common backdoor ports, only blocked if nothing is listening on them
         $bad = @(
             @{P='TCP';Port=23;W='Telnet'}, @{P='UDP';Port=69;W='TFTP'}, @{P='TCP';Port='512-514';W='rexec/rlogin/rsh'},
             @{P='TCP';Port=1337;W='common backdoor'}, @{P='TCP';Port=4444;W='Metasploit default'}, @{P='TCP';Port=4899;W='Radmin'},
@@ -347,7 +325,7 @@ if (-not $SkipFirewall) {
         }
     }
 
-    # Report high-risk listeners exposed to the network
+    # flag anything risky that's exposed
     $risky = @{ 21='FTP'; 23='Telnet'; 135='RPC'; 139='NetBIOS'; 445='SMB'; 1433='MSSQL'; 3306='MySQL'; 3389='RDP'; 5432='PostgreSQL'; 5985='WinRM'; 5986='WinRM-HTTPS'; 161='SNMP' }
     foreach ($l in $listeners) {
         if ($l.Process -match '^(?i)(nc|nc64|ncat|netcat|socat|powershell|pwsh|cmd|python\d*|perl|ruby|rundll32|regsvr32|mshta|wscript|cscript)$') {
@@ -358,6 +336,6 @@ if (-not $SkipFirewall) {
     }
 }
 
-# 9. Microsoft Defender (no blocking: ASR rules in AUDIT mode) - see lib\BlueTeam.Defender.ps1
+# --- Defender (in lib\BlueTeam.Defender.ps1)
 . (Join-Path $PSScriptRoot '..\lib\BlueTeam.Defender.ps1')
 Stop-BTSession

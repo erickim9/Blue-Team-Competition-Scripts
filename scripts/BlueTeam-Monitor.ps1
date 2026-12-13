@@ -1,39 +1,31 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Detection engine: watches event logs and system state for red-team activity.
+    Watches the box for red team activity. Only alerts - never blocks or kills anything.
 
 .DESCRIPTION
-    Two detection layers, run every couple of minutes:
+    Every pass:
+      1. Reads new events since the last run: log clears, new services, scheduled task
+         creation, new users, admin group adds, brute force, sketchy command lines,
+         Defender tampering, WMI persistence, Sysmon hits if Sysmon is installed.
+      2. Diffs a snapshot of the box against the previous one: scheduled tasks
+         (including ones hidden by deleting their SD value), services, listening
+         ports, local admins, Run keys / IFEO / Winlogon, startup folders, WMI
+         subscriptions, Defender exclusions, firewall state, shares, sticky keys.
 
-    1. EVENT RULES - new events since the last run in Security, System, PowerShell,
-       Task Scheduler, Defender, WMI, RDP and Sysmon logs (log clearing, new services,
-       scheduled-task creation/changes, new users, admin group adds, brute force,
-       suspicious command lines, Defender tampering, WMI persistence ...).
+    New or changed scheduled tasks get scored (LOLBins, encoded commands, user-writable
+    paths, runs every few minutes, SYSTEM from a weird path, ...).
 
-    2. STATE DIFF - compares a snapshot with the previous one and alerts on changes to:
-       scheduled tasks (incl. "hidden" tasks with the SD value removed), services,
-       listening ports, local Administrators, Run keys / Winlogon / IFEO, startup folders,
-       WMI subscriptions, Defender exclusions/real-time status, firewall profile state,
-       SMB shares and accessibility-binary hashes.
-       Every NEW or CHANGED scheduled task is also scored with heuristics (LOLBins,
-       encoded commands, user-writable paths, high-frequency triggers, SYSTEM principal...).
-
-    Alerts go to:
-      * the "BlueTeam" event log (forwarded by WEF if configured)
-      * C:\BlueTeam\alerts\alerts.jsonl  (and alerts.log, human-readable)
-      * the console (in -Watch mode)
-      * a syslog server (-SyslogServer) such as BlueTeam-Collector.ps1, Splunk, Graylog, Wazuh
-
-    The monitor never kills processes, deletes tasks or blocks anything: it only reports.
+    Alerts go to C:\BlueTeam\alerts\alerts.log (and .jsonl), the BlueTeam event log,
+    the console with -Watch, and syslog if -SyslogServer is set.
 
 .EXAMPLE
-    .\BlueTeam-Monitor.ps1 -Hunt                 # one-off sweep of existing persistence
+    .\BlueTeam-Monitor.ps1 -Hunt
 .EXAMPLE
-    .\BlueTeam-Monitor.ps1 -Watch                # live console, refresh every 30s
+    .\BlueTeam-Monitor.ps1 -Watch
 .EXAMPLE
-    .\BlueTeam-Monitor.ps1 -Install -SyslogServer 10.0.0.50     # scheduled task every 2 min
+    .\BlueTeam-Monitor.ps1 -Install -SyslogServer 10.0.0.50
 .EXAMPLE
     .\BlueTeam-Monitor.ps1 -Uninstall
 #>
@@ -53,7 +45,7 @@ param(
     [Parameter(ParameterSetName='Install')][int]$IntervalMinutes = 2,
     [Parameter(ParameterSetName='Watch')][int]$WatchSeconds = 30,
     [int]$FailedLogonThreshold = 10,
-    # Lookback for the very first run
+    # how far back to look on the first run
     [int]$InitialLookbackMinutes = 30
 )
 
@@ -69,14 +61,14 @@ $TaskName   = 'BlueTeam-Monitor'
 $script:Interactive = $false
 $script:AlertCount  = 0
 
-# ------------------------------------------------------------------ configuration
+# --- configuration
 $cfg = [ordered]@{ SyslogServer=$null; SyslogPort=514 }
 if (Test-Path $ConfigFile) {
     try { $j = Get-Content $ConfigFile -Raw | ConvertFrom-Json; $cfg.SyslogServer = $j.SyslogServer; $cfg.SyslogPort = [int]$j.SyslogPort } catch {}
 }
 if ($PSBoundParameters.ContainsKey('SyslogServer')) { $cfg.SyslogServer = $SyslogServer; $cfg.SyslogPort = $SyslogPort }
 
-# ------------------------------------------------------------------ alert output
+# --- alert output
 $SevEventId = @{ Info=1000; Low=1100; Medium=2000; High=3000; Critical=4000 }
 $SevSyslog  = @{ Info=6; Low=5; Medium=4; High=3; Critical=2 }   # syslog severity
 $SevColor   = @{ Info='Gray'; Low='DarkCyan'; Medium='Yellow'; High='Red'; Critical='Magenta' }
@@ -121,7 +113,7 @@ function New-BTAlert {
     }
 }
 
-# ------------------------------------------------------------------ event helpers
+# --- event helpers
 function Get-EvData($e) {
     $h = @{}
     try {
@@ -131,8 +123,8 @@ function Get-EvData($e) {
     return $h
 }
 
-# Command-line rules live in config\detections.json (base64 regexes, so AV/AMSI does not
-# flag this script for containing attack-tool names). Add your own rules there.
+# Command line rules are in config\detections.json. The regexes are base64'd because
+# Defender flags the script otherwise (mimikatz etc. in plain text).
 $SuspiciousCmd = @()
 $detFile = @((Join-Path $PSScriptRoot '..\config\detections.json'), (Join-Path $script:BTRoot 'bin\config\detections.json')) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($detFile) {
@@ -161,7 +153,7 @@ function Invoke-EventRules([datetime]$Since) {
     $privGroups = '(?i)^(Administrators|Domain Admins|Enterprise Admins|Schema Admins|Backup Operators|Account Operators|Server Operators|Remote Desktop Users|Remote Management Users|DnsAdmins|Group Policy Creator Owners)$'
     $self = '(?i)BlueTeam-Monitor'
 
-    # ---------- Security
+    # Security
     foreach ($e in Get-NewEvents 'Security' @(1102) $Since) { New-BTAlert Critical 'LogCleared' 'Security event log was CLEARED' "By $((Get-EvData $e).SubjectUserName)" 'Security/1102' $e.TimeCreated }
     foreach ($e in Get-NewEvents 'Security' @(4719) $Since) { $d = Get-EvData $e; New-BTAlert High 'AuditPolicyChanged' 'Audit policy changed' "By $($d.SubjectUserName): $($d.SubcategoryGuid) $($d.AuditPolicyChanges)" 'Security/4719' $e.TimeCreated }
     foreach ($e in Get-NewEvents 'Security' @(4720) $Since) { $d = Get-EvData $e; New-BTAlert High 'UserCreated' "User account created: $($d.TargetDomainName)\$($d.TargetUserName)" "By $($d.SubjectDomainName)\$($d.SubjectUserName)" 'Security/4720' $e.TimeCreated }
@@ -195,7 +187,7 @@ function Invoke-EventRules([datetime]$Since) {
         $what = @{ 4946='added'; 4947='modified'; 4948='deleted'; 4950='setting changed' }[$e.Id]
         New-BTAlert Medium 'FirewallChange' "Firewall rule $what`: $($d.RuleName)$($d.SettingType)" "$($d.SettingValue) $($d.ModifyingApplication)" "Security/$($e.Id)" $e.TimeCreated
     }
-    # Process creation with suspicious command lines
+    # 4688 command lines
     foreach ($e in Get-NewEvents 'Security' @(4688) $Since 5000) {
         $d = Get-EvData $e
         $hit = Test-SuspiciousCommand $d.CommandLine
@@ -204,7 +196,7 @@ function Invoke-EventRules([datetime]$Since) {
             New-BTAlert Critical 'WebShell' "Web/DB server spawned a shell: $($d.ParentProcessName) -> $($d.NewProcessName)" "$($d.CommandLine)" 'Security/4688' $e.TimeCreated
         }
     }
-    # Logons: RDP + brute force
+    # logons / brute force
     $fails = @(Get-NewEvents 'Security' @(4625) $Since 5000)
     if ($fails.Count -gt 0) {
         $fails | ForEach-Object { $d = Get-EvData $_; [pscustomobject]@{ Ip = $d.IpAddress; User = $d.TargetUserName } } |
@@ -222,7 +214,7 @@ function Invoke-EventRules([datetime]$Since) {
         elseif ($d.LogonType -eq '9') { New-BTAlert High 'NewCredentialsLogon' "LogonType 9 (runas /netonly / pass-the-hash): $($d.SubjectUserName)" "Process $($d.ProcessName)" 'Security/4624' $e.TimeCreated }
     }
 
-    # ---------- System
+    # System
     foreach ($e in Get-NewEvents 'System' @(104) $Since) { New-BTAlert Critical 'LogCleared' 'An event log was CLEARED' ($e.Message -replace '\s+', ' ') 'System/104' $e.TimeCreated }
     foreach ($e in Get-NewEvents 'System' @(7045) $Since) {
         $d = Get-EvData $e
@@ -236,7 +228,7 @@ function Invoke-EventRules([datetime]$Since) {
     }
     foreach ($e in Get-NewEvents 'System' @(7034) $Since) { $d = Get-EvData $e; New-BTAlert Medium 'ServiceCrashed' "Service terminated unexpectedly: $($d.param1)" 'Check scored services!' 'System/7034' $e.TimeCreated }
 
-    # ---------- Task Scheduler operational
+    # Task Scheduler operational
     foreach ($e in Get-NewEvents 'Microsoft-Windows-TaskScheduler/Operational' @(106,140,141) $Since) {
         $d = Get-EvData $e
         if ($d.TaskName -match $self) { continue }
@@ -245,7 +237,7 @@ function Invoke-EventRules([datetime]$Since) {
         New-BTAlert $sev 'ScheduledTaskEvent' "Task $what`: $($d.TaskName)" "User: $($d.UserName) $($d.UserContext)" "TaskScheduler/$($e.Id)" $e.TimeCreated
     }
 
-    # ---------- PowerShell
+    # PowerShell
     foreach ($e in Get-NewEvents 'Microsoft-Windows-PowerShell/Operational' @(4104) $Since 2000) {
         $d = Get-EvData $e
         if ($d.Path -match '(?i)\\BlueTeam') { continue }
@@ -256,7 +248,7 @@ function Invoke-EventRules([datetime]$Since) {
         }
     }
 
-    # ---------- Defender
+    # Defender
     $def = 'Microsoft-Windows-Windows Defender/Operational'
     foreach ($e in Get-NewEvents $def @(1006,1116,1117) $Since) { New-BTAlert Critical 'MalwareDetected' 'Defender detected malware' ($e.Message -replace '\s+', ' ') "Defender/$($e.Id)" $e.TimeCreated }
     foreach ($e in Get-NewEvents $def @(5001,5010,5012) $Since) { New-BTAlert Critical 'DefenderDisabled' 'Defender protection was DISABLED' ($e.Message -replace '\s+', ' ') "Defender/$($e.Id)" $e.TimeCreated }
@@ -265,10 +257,10 @@ function Invoke-EventRules([datetime]$Since) {
     }
     foreach ($e in Get-NewEvents $def @(1121,1122) $Since) { New-BTAlert Medium 'AsrHit' 'Attack Surface Reduction rule fired (audit/block)' ($e.Message -replace '\s+', ' ') "Defender/$($e.Id)" $e.TimeCreated }
 
-    # ---------- WMI persistence
+    # WMI persistence
     foreach ($e in Get-NewEvents 'Microsoft-Windows-WMI-Activity/Operational' @(5861) $Since) { New-BTAlert Critical 'WmiPersistence' 'Permanent WMI event subscription registered' ($e.Message -replace '\s+', ' ') 'WMI/5861' $e.TimeCreated }
 
-    # ---------- Sysmon (if installed)
+    # Sysmon (if installed)
     $sm = 'Microsoft-Windows-Sysmon/Operational'
     if (Get-WinEvent -ListLog $sm -ErrorAction SilentlyContinue) {
         foreach ($e in Get-NewEvents $sm @(8) $Since) { $d = Get-EvData $e; New-BTAlert High 'RemoteThread' "CreateRemoteThread: $($d.SourceImage) -> $($d.TargetImage)" '' 'Sysmon/8' $e.TimeCreated }
@@ -290,20 +282,20 @@ function Invoke-EventRules([datetime]$Since) {
     }
 }
 
-# ------------------------------------------------------------------ scheduled-task heuristics
+# --- scheduled-task heuristics
 function Test-SuspiciousTaskAction([string]$cmd, [switch]$StrongOnly) {
     if (-not $cmd) { return $false }
     $writable = '(?i)(\\Users\\|\\AppData\\|\\Temp\\|\\Tmp\\|C:\\ProgramData\\(?!Microsoft)|\\PerfLogs\\|\\Public\\|\\Windows\\Tasks\\|\\Recycle|\\Fonts\\)'
-    # executable = first (optionally quoted) token
+    # first token, quoted or not
     $exe = if ($cmd -match '^\s*"([^"]+)"') { $Matches[1] } else { ($cmd.Trim() -split '\s+')[0] }
     $isInterp = $exe -match '(?i)(^|\\)(cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|python\d*|java|javaw|node)(\.exe)?$'
-    # strong indicators: binary in a user-writable location (or an interpreter pointed at one),
-    # URLs / UNC to IPs, encoded or in-memory PowerShell
+    # strong signs: exe in a user-writable folder (or a shell pointed at one), URLs,
+    # UNC paths to IPs, encoded / IEX PowerShell
     $strong = ($exe -match $writable -or ($isInterp -and $cmd -match $writable) -or
                $cmd -match '(?i)(http://|https://|\\\\[0-9]{1,3}\.)' -or
                $cmd -match '(?i)\s-e(c|nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{20,}|frombase64string|\biex\b|invoke-expression|downloadstring')
     if ($strong -or $StrongOnly) { return $strong }
-    # living-off-the-land binaries commonly used for persistence
+    # LOLBins
     return ($cmd -match '(?i)\b(mshta|regsvr32|rundll32|certutil|bitsadmin|wscript|cscript|msbuild|installutil|regasm|regsvcs|cmstp|forfiles|nc|nc64|ncat|socat)(\.exe)?\b')
 }
 
@@ -329,7 +321,7 @@ function Convert-IsoDuration([string]$d) {
     try { return [int][System.Xml.XmlConvert]::ToTimeSpan($d).TotalMinutes } catch { return $null }
 }
 
-# ------------------------------------------------------------------ state snapshot
+# --- state snapshot
 function Get-BTSnapshot {
     $snap = [ordered]@{}
 
@@ -349,7 +341,7 @@ function Get-BTSnapshot {
     }
     $snap.Tasks = $tasks
 
-    # Tasks in the registry without a Security Descriptor = hidden from schtasks/Get-ScheduledTask
+    # tasks with no SD value don't show up in schtasks or Get-ScheduledTask
     $hidden = @()
     try {
         Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree' -Recurse -ErrorAction Stop | ForEach-Object {
@@ -371,7 +363,7 @@ function Get-BTSnapshot {
     foreach ($l in @(Get-BTListeningPorts)) { $ports["$($l.Protocol)/$($l.Port)"] = "$($l.Process)" }
     $snap.Ports = $ports
 
-    # Local Administrators (works on DCs too: BUILTIN\Administrators)
+    # local admins (on a DC this is BUILTIN\Administrators)
     $admins = @()
     try {
         $grp = [ADSI]"WinNT://./Administrators,group"
@@ -457,7 +449,7 @@ function Get-BTSnapshot {
 }
 
 function ConvertTo-Hashtable($o) {
-    # Snapshots are hashtables when fresh and PSCustomObjects when read back from JSON
+    # fresh snapshots are hashtables, ones loaded from JSON are PSCustomObjects
     $h = @{}
     if ($null -eq $o) { return $h }
     if ($o -is [System.Collections.IDictionary]) { foreach ($k in $o.Keys) { $h[$k] = $o[$k] }; return $h }
@@ -587,7 +579,7 @@ function Invoke-Hunt($snap) {
     Write-BT "$n hunt finding(s)." -Level Info
 }
 
-# ------------------------------------------------------------------ one monitoring pass
+# --- one monitoring pass
 function Invoke-MonitorPass([switch]$NoEvents) {
     $stateFile = Join-Path $StateDir 'snapshot.json'
     $lastFile  = Join-Path $StateDir 'lastrun.txt'
@@ -610,18 +602,18 @@ function Invoke-MonitorPass([switch]$NoEvents) {
     if (-not $NoEvents) { Invoke-EventRules $since }
     $now.ToString('o') | Set-Content -Path $lastFile -Encoding UTF8
 
-    # heartbeat so the collector notices if this monitor is killed
+    # heartbeat so the collector notices if we stop running
     Send-BTSyslog 'Info' (([ordered]@{ time=(Get-Date).ToString('o'); host=$env:COMPUTERNAME; severity='Info'; rule='Heartbeat'; title='monitor alive'; detail="alerts this pass: $($script:AlertCount)"; source='Monitor' }) | ConvertTo-Json -Compress)
 }
 
-# ------------------------------------------------------------------ entry points
+# --- entry points
 if ($Install) {
     if (-not [System.Diagnostics.EventLog]::SourceExists('BlueTeamMonitor')) {
         New-EventLog -LogName 'BlueTeam' -Source 'BlueTeamMonitor'
         Limit-EventLog -LogName 'BlueTeam' -MaximumSize 64MB -OverflowAction OverwriteAsNeeded
     }
     $cfg | ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
-    # Copy the toolkit to C:\BlueTeam\bin so the task does not depend on a USB stick / download folder
+    # copy to C:\BlueTeam\bin so the task doesn't depend on wherever this was run from
     $bin = Join-Path $script:BTRoot 'bin'
     New-Item -ItemType Directory -Path "$bin\scripts", "$bin\lib", "$bin\config" -Force | Out-Null
     Copy-Item (Join-Path $PSScriptRoot '..\config\detections.json') "$bin\config\" -Force
@@ -667,6 +659,6 @@ if ($Watch) {
     }
 }
 
-# default: one pass (used by the scheduled task)
+# default: single pass (what the scheduled task runs)
 $script:Interactive = [Environment]::UserInteractive -and -not ([Environment]::GetCommandLineArgs() -contains '-NonInteractive')
 Invoke-MonitorPass
